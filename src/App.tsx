@@ -123,9 +123,11 @@ export default function App() {
       <header className="sticky top-0 z-20 border-b border-[#A9A39A]/40 bg-white/95 backdrop-blur">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#B9572F] text-white font-display font-extrabold text-lg shadow-xs">
-              Q
-            </div>
+            <img
+              src="/logo.png"
+              alt="QueueLess logo"
+              className="h-10 w-10 object-contain"
+            />
             <div>
               <h1 className="text-lg font-extrabold tracking-tight text-[#2E3440]">
                 QueueLess
