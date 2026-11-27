@@ -171,18 +171,14 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-7xl px-4 py-5 space-y-4">
-        {/* Demo Data & Live Update Notice */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#B9572F]/30 bg-[#B9572F]/8 px-4 py-2.5 text-xs text-[#2E3440]">
-          <span>
-            <strong>Prototype Notice:</strong> {t.demoBanner}
-          </span>
-          {lastUpdateBanner && (
-            <span className="inline-flex items-center gap-1 rounded-lg bg-[#B9572F] px-2.5 py-1 text-[11px] font-semibold text-white">
-              <Sparkles className="h-3 w-3" />
+        {lastUpdateBanner && (
+          <div className="flex items-center justify-end">
+            <span className="inline-flex items-center gap-1 rounded-lg bg-[#B9572F] px-3 py-1.5 text-xs font-semibold text-white">
+              <Sparkles className="h-3.5 w-3.5" />
               {lastUpdateBanner}
             </span>
-          )}
-        </div>
+          </div>
+        )}
 
         {/* Main 2-Column Workspace */}
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
