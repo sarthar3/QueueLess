@@ -64,7 +64,7 @@ export function QueueMap({
 
       const marker = L.circleMarker([loc.lat, loc.lng], {
         radius: isSelected ? 13 : isMatched ? 11 : 9,
-        color: isSelected ? '#0f172a' : isMatched ? '#0f766e' : '#ffffff',
+        color: isSelected ? '#2E3440' : isMatched ? '#B9572F' : '#ffffff',
         weight: isSelected ? 3 : 2,
         fillColor: color,
         fillOpacity: 0.92,
@@ -79,10 +79,10 @@ export function QueueMap({
 
       marker.bindPopup(
         `<div style="min-width:170px">
-          <div style="font-weight:700;font-size:13px;margin-bottom:2px">${loc.name}</div>
-          <div style="font-size:11px;color:#475569;margin-bottom:4px">${loc.category.toUpperCase()} · ${loc.distanceKm} km</div>
+          <div style="font-weight:700;font-size:13px;margin-bottom:2px;color:#2E3440">${loc.name}</div>
+          <div style="font-size:11px;color:#5B626E;margin-bottom:4px">${loc.category.toUpperCase()} · ${loc.distanceKm} km</div>
           <div style="font-size:12px;font-weight:600;color:${color}">${waitLabel}</div>
-          ${predLabel ? `<div style="font-size:11px;color:#0f766e">${predLabel}</div>` : ''}
+          ${predLabel ? `<div style="font-size:11px;color:#B9572F;font-weight:600">${predLabel}</div>` : ''}
         </div>`
       );
 

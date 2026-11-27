@@ -118,19 +118,19 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    <div className="min-h-screen bg-[#F2EFEA] text-[#2E3440]">
       {/* Top Navbar */}
-      <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur">
+      <header className="sticky top-0 z-20 border-b border-[#A9A39A]/40 bg-white/95 backdrop-blur">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal-700 text-white font-display font-extrabold text-lg shadow-xs">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#B9572F] text-white font-display font-extrabold text-lg shadow-xs">
               Q
             </div>
             <div>
-              <h1 className="text-lg font-extrabold tracking-tight text-slate-900">
+              <h1 className="text-lg font-extrabold tracking-tight text-[#2E3440]">
                 QueueLess
               </h1>
-              <p className="text-xs font-medium text-slate-500">{t.tagline}</p>
+              <p className="text-xs font-medium text-[#5B626E]">{t.tagline}</p>
             </div>
           </div>
 
@@ -139,7 +139,7 @@ export default function App() {
             <div
               role="group"
               aria-label="Preferred language"
-              className="flex items-center rounded-xl border border-slate-200 bg-slate-100 p-0.5"
+              className="flex items-center rounded-xl border border-[#A9A39A]/50 bg-[#F2EFEA] p-0.5"
             >
               {LANGUAGES.map((lang) => (
                 <button
@@ -148,8 +148,8 @@ export default function App() {
                   onClick={() => setLanguage(lang.code)}
                   className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
                     language === lang.code
-                      ? 'bg-white text-teal-800 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-white text-[#B9572F] shadow-xs'
+                      : 'text-[#2E3440]/75 hover:text-[#2E3440]'
                   }`}
                 >
                   {lang.nativeLabel}
@@ -161,7 +161,7 @@ export default function App() {
               type="button"
               onClick={() => void handleResetDemo()}
               title="Reset demonstration data"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#A9A39A]/60 bg-white px-3 py-2 text-xs font-semibold text-[#2E3440] hover:bg-[#F2EFEA] transition"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               Reset Demo
@@ -172,12 +172,12 @@ export default function App() {
 
       <main className="mx-auto max-w-7xl px-4 py-5 space-y-4">
         {/* Demo Data & Live Update Notice */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-teal-200 bg-teal-50/70 px-4 py-2.5 text-xs text-teal-900">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#B9572F]/30 bg-[#B9572F]/8 px-4 py-2.5 text-xs text-[#2E3440]">
           <span>
             <strong>Prototype Notice:</strong> {t.demoBanner}
           </span>
           {lastUpdateBanner && (
-            <span className="inline-flex items-center gap-1 rounded-lg bg-teal-700 px-2.5 py-1 text-[11px] font-semibold text-white">
+            <span className="inline-flex items-center gap-1 rounded-lg bg-[#B9572F] px-2.5 py-1 text-[11px] font-semibold text-white">
               <Sparkles className="h-3 w-3" />
               {lastUpdateBanner}
             </span>
@@ -223,8 +223,8 @@ export default function App() {
                     onClick={() => setCategoryFilter(cat.id)}
                     className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${
                       categoryFilter === cat.id
-                        ? 'bg-slate-900 text-white'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        ? 'bg-[#2E3440] text-white'
+                        : 'bg-[#F2EFEA] text-[#2E3440]/80 hover:bg-[#A9A39A]/25'
                     }`}
                   >
                     {cat.label}
@@ -243,20 +243,20 @@ export default function App() {
                       onClick={() => setSelectedId(loc.id)}
                       className={`w-full rounded-xl border p-3 text-left transition ${
                         isSelected
-                          ? 'border-teal-600 bg-teal-50/50 ring-1 ring-teal-600'
+                          ? 'border-[#B9572F] bg-[#B9572F]/8 ring-1 ring-[#B9572F]'
                           : isMatched
-                            ? 'border-teal-300 bg-teal-50/20'
-                            : 'border-slate-200 bg-white hover:border-slate-300'
+                            ? 'border-[#B9572F]/50 bg-[#B9572F]/5'
+                            : 'border-[#A9A39A]/40 bg-white hover:border-[#A9A39A]'
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2">
                           <CategoryIcon category={loc.category} />
                           <div>
-                            <div className="text-sm font-bold text-slate-900">
+                            <div className="text-sm font-bold text-[#2E3440]">
                               {loc.name}
                             </div>
-                            <div className="text-[11px] text-slate-500">
+                            <div className="text-[11px] text-[#5B626E]">
                               {loc.distanceKm} km away ·{' '}
                               {loc.freshestMinutesAgo !== null
                                 ? `Updated ${loc.freshestMinutesAgo}m ago`
@@ -281,7 +281,7 @@ export default function App() {
                               ? `${loc.overallWaitMinutes}m`
                               : 'No data'}
                           </div>
-                          <div className="text-[10px] font-medium text-teal-700">
+                          <div className="text-[10px] font-semibold text-[#B9572F]">
                             {loc.predicted30Min !== null
                               ? `AI +30m: ~${loc.predicted30Min}m`
                               : 'AI: Low conf.'}

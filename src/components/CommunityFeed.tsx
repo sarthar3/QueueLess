@@ -51,8 +51,8 @@ export function CommunityFeed({ reports, title }: CommunityFeedProps) {
                   <span
                     className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
                       r.isDemo
-                        ? 'bg-slate-100 text-slate-600'
-                        : 'bg-teal-100 text-teal-800'
+                        ? 'bg-[#F2EFEA] text-[#5B626E]'
+                        : 'bg-[#B9572F]/12 text-[#B9572F]'
                     }`}
                   >
                     {r.isDemo ? 'Demo Data' : `Live (${r.source})`}

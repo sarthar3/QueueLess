@@ -157,28 +157,28 @@ export function LocationDetailPanel({
           </p>
         </div>
 
-        <div className="rounded-xl border border-teal-200 bg-teal-50/60 p-3.5">
+        <div className="rounded-xl border border-[#B9572F]/30 bg-[#B9572F]/6 p-3.5">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-teal-800">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#B9572F]">
               AI Predicted Wait
             </span>
-            <Sparkles className="h-4 w-4 text-teal-700" />
+            <Sparkles className="h-4 w-4 text-[#B9572F]" />
           </div>
           <div className="mt-2 flex items-center gap-4">
             <div>
-              <span className="block text-[11px] text-teal-700">In 30 mins</span>
-              <span className="text-xl font-extrabold text-teal-950">
+              <span className="block text-[11px] text-[#B9572F]">In 30 mins</span>
+              <span className="text-xl font-extrabold text-[#2E3440]">
                 {location.predicted30Min !== null ? `~${location.predicted30Min}m` : 'N/A'}
               </span>
             </div>
-            <div className="h-7 w-px bg-teal-200" />
+            <div className="h-7 w-px bg-[#A9A39A]/40" />
             <div>
-              <span className="block text-[11px] text-teal-700">In 60 mins</span>
-              <span className="text-xl font-extrabold text-teal-950">
+              <span className="block text-[11px] text-[#B9572F]">In 60 mins</span>
+              <span className="text-xl font-extrabold text-[#2E3440]">
                 {location.predicted60Min !== null ? `~${location.predicted60Min}m` : 'N/A'}
               </span>
             </div>
-            <div className="ml-auto flex items-center gap-1 rounded-lg bg-white px-2 py-1 text-xs font-semibold text-slate-700 border border-teal-100">
+            <div className="ml-auto flex items-center gap-1 rounded-lg bg-white px-2 py-1 text-xs font-semibold text-[#2E3440] border border-[#A9A39A]/40">
               {location.trend === 'rising' && (
                 <>
                   <ArrowUpRight className="h-3.5 w-3.5 text-rose-600" /> Rising
@@ -197,7 +197,7 @@ export function LocationDetailPanel({
               )}
             </div>
           </div>
-          <p className="mt-1.5 text-[11px] text-teal-900">
+          <p className="mt-1.5 text-[11px] text-[#2E3440]/85">
             <strong className="capitalize">{location.predictionConfidence} confidence:</strong>{' '}
             {location.predictionNote}
           </p>
@@ -233,7 +233,7 @@ export function LocationDetailPanel({
                 </span>
                 <span>
                   AI +30m:{' '}
-                  <strong className="text-teal-800">
+                  <strong className="text-[#B9572F]">
                     {d.predicted30Min !== null ? `~${d.predicted30Min}m` : 'N/A'}
                   </strong>
                 </span>
@@ -282,8 +282,8 @@ export function LocationDetailPanel({
         className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2.5"
       >
         <div className="flex items-center justify-between">
-          <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-            <PlusCircle className="h-4 w-4 text-teal-700" />
+          <span className="text-xs font-bold text-[#2E3440] flex items-center gap-1.5">
+            <PlusCircle className="h-4 w-4 text-[#B9572F]" />
             Submit Manual Queue Report (No Mic Needed)
           </span>
         </div>
@@ -325,13 +325,13 @@ export function LocationDetailPanel({
           <button
             type="submit"
             disabled={submitting}
-            className="rounded-lg bg-teal-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 transition"
+            className="rounded-lg bg-[#B9572F] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#9e4724] disabled:opacity-50 transition"
           >
             {submitting ? 'Saving...' : 'Submit & Update AI'}
           </button>
           {feedback && (
-            <span className="flex items-center gap-1 text-[11px] font-medium text-slate-700">
-              <AlertTriangle className="h-3.5 w-3.5 text-teal-700 shrink-0" />
+            <span className="flex items-center gap-1 text-[11px] font-medium text-[#2E3440]">
+              <AlertTriangle className="h-3.5 w-3.5 text-[#B9572F] shrink-0" />
               {feedback}
             </span>
           )}

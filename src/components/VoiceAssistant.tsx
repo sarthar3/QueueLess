@@ -227,17 +227,17 @@ export function VoiceAssistant({
   return (
     <section
       aria-label="Voice Assistant"
-      className="flex flex-col rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden"
+      className="flex flex-col rounded-2xl border border-[#A9A39A]/45 bg-white shadow-sm overflow-hidden"
     >
       {/* Header */}
-      <div className="flex items-center justify-between gap-3 border-b border-slate-100 bg-gradient-to-r from-teal-700 to-teal-600 px-4 py-3 text-white">
+      <div className="flex items-center justify-between gap-3 border-b border-[#2E3440]/15 bg-[#2E3440] px-4 py-3 text-white">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/15">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#B9572F] text-white">
             <Sparkles className="h-5 w-5" />
           </div>
           <div>
             <h2 className="text-base font-bold leading-tight">QueueLess Voice Assistant</h2>
-            <p className="text-xs text-teal-100">
+            <p className="text-xs text-[#F2EFEA]/75">
               English · தமிழ் · हिन्दी · తెలుగు · Code-switching
             </p>
           </div>
@@ -264,7 +264,7 @@ export function VoiceAssistant({
       </div>
 
       {/* Conversation Feed */}
-      <div className="flex-1 space-y-3 overflow-y-auto bg-slate-50/70 p-4 max-h-80 min-h-[240px]">
+      <div className="flex-1 space-y-3 overflow-y-auto bg-[#F2EFEA]/55 p-4 max-h-80 min-h-[240px]">
         {messages.map((m) => (
           <div
             key={m.id}
@@ -273,16 +273,16 @@ export function VoiceAssistant({
             <div
               className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed shadow-xs ${
                 m.sender === 'user'
-                  ? 'bg-teal-700 text-white rounded-br-sm'
+                  ? 'bg-[#B9572F] text-white rounded-br-sm'
                   : m.needsRepeat
                     ? 'bg-amber-50 border border-amber-200 text-amber-950 rounded-bl-sm'
-                    : 'bg-white border border-slate-200 text-slate-800 rounded-bl-sm'
+                    : 'bg-white border border-[#A9A39A]/40 text-[#2E3440] rounded-bl-sm'
               }`}
             >
               {m.text}
             </div>
             {m.detectedLanguages && m.detectedLanguages.length > 0 && (
-              <span className="mt-1 text-[11px] font-medium text-slate-500">
+              <span className="mt-1 text-[11px] font-medium text-[#5B626E]">
                 Understood: {m.detectedLanguages.join(' + ')}
               </span>
             )}
@@ -291,25 +291,25 @@ export function VoiceAssistant({
 
         {/* Step 4 Confirmation Card */}
         {confirmationRequired && draft.locationName && (
-          <div className="rounded-xl border-2 border-teal-500 bg-teal-50/80 p-3.5 shadow-xs">
-            <p className="text-xs font-bold uppercase tracking-wider text-teal-800 mb-2">
+          <div className="rounded-xl border-2 border-[#B9572F] bg-[#F2EFEA] p-3.5 shadow-xs">
+            <p className="text-xs font-bold uppercase tracking-wider text-[#B9572F] mb-2">
               Confirm Extracted Queue Details
             </p>
-            <div className="grid grid-cols-2 gap-2 text-sm text-slate-800 mb-3">
-              <div className="rounded-lg bg-white p-2 border border-teal-100">
-                <span className="block text-[11px] text-slate-500">Place</span>
+            <div className="grid grid-cols-2 gap-2 text-sm text-[#2E3440] mb-3">
+              <div className="rounded-lg bg-white p-2 border border-[#A9A39A]/35">
+                <span className="block text-[11px] text-[#5B626E]">Place</span>
                 <span className="font-semibold">{draft.locationName}</span>
               </div>
-              <div className="rounded-lg bg-white p-2 border border-teal-100">
-                <span className="block text-[11px] text-slate-500">Department</span>
+              <div className="rounded-lg bg-white p-2 border border-[#A9A39A]/35">
+                <span className="block text-[11px] text-[#5B626E]">Department</span>
                 <span className="font-semibold">{draft.department}</span>
               </div>
-              <div className="rounded-lg bg-white p-2 border border-teal-100">
-                <span className="block text-[11px] text-slate-500">People Waiting</span>
+              <div className="rounded-lg bg-white p-2 border border-[#A9A39A]/35">
+                <span className="block text-[11px] text-[#5B626E]">People Waiting</span>
                 <span className="font-semibold">~{draft.queueSize} people</span>
               </div>
-              <div className="rounded-lg bg-white p-2 border border-teal-100">
-                <span className="block text-[11px] text-slate-500">Estimated Wait</span>
+              <div className="rounded-lg bg-white p-2 border border-[#A9A39A]/35">
+                <span className="block text-[11px] text-[#5B626E]">Estimated Wait</span>
                 <span className="font-semibold">{draft.waitMinutes} mins</span>
               </div>
             </div>
@@ -318,7 +318,7 @@ export function VoiceAssistant({
                 type="button"
                 disabled={isLoading}
                 onClick={() => void sendToAssistant('Yes, submit')}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 transition"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#B9572F] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#9e4724] transition"
               >
                 <CheckCircle2 className="h-4 w-4" />
                 Confirm & Submit
@@ -369,7 +369,7 @@ export function VoiceAssistant({
             className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-xs transition ${
               isListening
                 ? 'bg-rose-600 text-white animate-pulse'
-                : 'bg-teal-700 text-white hover:bg-teal-800'
+                : 'bg-[#B9572F] text-white hover:bg-[#9e4724]'
             }`}
           >
             {isListening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
@@ -379,7 +379,7 @@ export function VoiceAssistant({
           <button
             type="button"
             onClick={() => void sendToAssistant('I want to report a queue')}
-            className="rounded-xl border border-teal-200 bg-teal-50 px-3 py-2.5 text-xs font-semibold text-teal-800 hover:bg-teal-100 transition"
+            className="rounded-xl border border-[#B9572F]/35 bg-[#B9572F]/10 px-3 py-2.5 text-xs font-semibold text-[#B9572F] hover:bg-[#B9572F]/20 transition"
           >
             {t.reportQueueBtn}
           </button>
@@ -389,7 +389,7 @@ export function VoiceAssistant({
             onClick={() =>
               void sendToAssistant('Which hospital nearby has the shortest waiting time?')
             }
-            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition"
+            className="rounded-xl border border-[#A9A39A]/50 bg-[#F2EFEA] px-3 py-2.5 text-xs font-semibold text-[#2E3440] hover:bg-[#A9A39A]/25 transition"
           >
             {t.checkWaitBtn}
           </button>
@@ -409,12 +409,12 @@ export function VoiceAssistant({
             onChange={(e) => setInputText(e.target.value)}
             placeholder={t.typePlaceholder}
             aria-label="Type or edit voice message"
-            className="flex-1 rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none"
+            className="flex-1 rounded-xl border border-[#A9A39A]/60 bg-[#F2EFEA]/60 px-3.5 py-2.5 text-sm text-[#2E3440] placeholder:text-[#5B626E] focus:border-[#B9572F] focus:bg-white focus:outline-none"
           />
           <button
             type="submit"
             disabled={isLoading || !inputText.trim()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-40 transition"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#2E3440] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#1f242d] disabled:opacity-40 transition"
           >
             <Send className="h-4 w-4" />
             {t.send}
@@ -423,13 +423,13 @@ export function VoiceAssistant({
 
         {/* Sample Voice / Code-Switching Chips */}
         <div className="flex flex-wrap items-center gap-1.5 pt-1">
-          <span className="text-[11px] font-medium text-slate-500 mr-1">Try sample:</span>
+          <span className="text-[11px] font-medium text-[#5B626E] mr-1">Try sample:</span>
           {SAMPLE_PROMPTS.map((sample) => (
             <button
               key={sample.label}
               type="button"
               onClick={() => void sendToAssistant(sample.text)}
-              className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:border-teal-400 hover:bg-teal-50 hover:text-teal-800 transition"
+              className="rounded-full border border-[#A9A39A]/50 bg-[#F2EFEA]/70 px-2.5 py-1 text-[11px] font-medium text-[#2E3440] hover:border-[#B9572F] hover:bg-[#B9572F]/10 hover:text-[#B9572F] transition"
             >
               {sample.label}
             </button>

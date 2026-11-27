@@ -1,9 +1,18 @@
 @import "tailwindcss";
 @import "leaflet/dist/leaflet.css";
 
+:root {
+  --ql-chalk: #F2EFEA;
+  --ql-slate: #2E3440;
+  --ql-terracotta: #B9572F;
+  --ql-stone: #A9A39A;
+}
+
 @layer base {
   body {
     font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    background-color: var(--ql-chalk);
+    color: var(--ql-slate);
   }
 
   h1, h2, h3, .font-display {
