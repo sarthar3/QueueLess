@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import cors from 'cors';
 import express from 'express';
@@ -285,8 +286,8 @@ app.post('/api/demo/reset', (_req, res) => {
   res.json({ ok: true });
 });
 
-if (process.env.NODE_ENV === 'production') {
-  const distDir = path.resolve(process.cwd(), 'dist');
+const distDir = path.resolve(process.cwd(), 'dist');
+if (fs.existsSync(path.join(distDir, 'index.html'))) {
   app.use(express.static(distDir));
   app.use((_req, res) => {
     res.sendFile(path.join(distDir, 'index.html'));
