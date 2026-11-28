@@ -323,7 +323,14 @@ export function seedDatabaseIfEmpty(): void {
   const countRow = db.prepare('SELECT COUNT(*) as cnt FROM locations').get() as {
     cnt: number;
   };
-  if (countRow.cnt > 0) return;
+  const staffCountRow = db.prepare('SELECT COUNT(*) as cnt FROM staff_counters').get() as {
+    cnt: number;
+  };
+  if (countRow.cnt > 0 && staffCountRow.cnt > 0) return;
+  if (countRow.cnt > 0 && staffCountRow.cnt === 0) {
+    // Upgrade existing DB from pre-token schema
+    db.exec('DELETE FROM queue_reports; DELETE FROM historical_patterns; DELETE FROM locations;');
+  }
 
   const insertLoc = db.prepare(`
     INSERT INTO locations (id, name, aliases_json, category, address, city, lat, lng, departments_json, is_demo)
