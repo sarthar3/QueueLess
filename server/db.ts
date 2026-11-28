@@ -2,10 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {
+  CounterStatus,
   HistoricalPattern,
   LocationCategory,
   LocationRecord,
   QueueReport,
+  StaffCounterUpdate,
 } from '../shared/types.js';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -53,6 +55,32 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_reports_loc_created
     ON queue_reports (location_id, created_at DESC);
 
+  CREATE TABLE IF NOT EXISTS staff_counters (
+    id TEXT PRIMARY KEY,
+    location_id TEXT NOT NULL,
+    counter_name TEXT NOT NULL,
+    department TEXT NOT NULL,
+    current_token INTEGER,
+    status TEXT NOT NULL DEFAULT 'open',
+    status_note TEXT,
+    avg_service_minutes REAL NOT NULL DEFAULT 4.0,
+    is_demo INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (location_id) REFERENCES locations(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_staff_loc_dept
+    ON staff_counters (location_id, department);
+
+  CREATE TABLE IF NOT EXISTS staff_token_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    location_id TEXT NOT NULL,
+    department TEXT NOT NULL,
+    token_number INTEGER NOT NULL,
+    recorded_at TEXT NOT NULL,
+    FOREIGN KEY (location_id) REFERENCES locations(id) ON DELETE CASCADE
+  );
+
   CREATE TABLE IF NOT EXISTS historical_patterns (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     location_id TEXT NOT NULL,
@@ -95,6 +123,7 @@ const SEED_LOCATIONS: SeedLocation[] = [
       'அரசு மருத்துவமனை',
       'கோவை அரசு மருத்துவமனை',
       'सरकारी अस्पताल',
+      'ప్రభుత్వ ఆసుపత్రి',
     ],
     category: 'hospital',
     address: 'Trichy Road, Gopalapuram, Coimbatore 641018',
@@ -171,6 +200,7 @@ const SEED_LOCATIONS: SeedLocation[] = [
       'Regional Transport Office',
       'ஆர்.டி.ஓ',
       'आरटीओ',
+      'ఆర్టీఓ',
     ],
     category: 'government',
     address: 'Balasundaram Road, ATT Colony, Coimbatore 641018',
@@ -310,6 +340,16 @@ export function seedDatabaseIfEmpty(): void {
     VALUES (?, ?, ?, ?, ?, ?, ?, 'demo', ?, ?, ?, 1, ?)
   `);
 
+  const insertStaff = db.prepare(`
+    INSERT INTO staff_counters (id, location_id, counter_name, department, current_token, status, status_note, avg_service_minutes, is_demo, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+  `);
+
+  const insertTokenHist = db.prepare(`
+    INSERT INTO staff_token_history (location_id, department, token_number, recorded_at)
+    VALUES (?, ?, ?, ?)
+  `);
+
   db.exec('BEGIN');
   try {
     for (const loc of SEED_LOCATIONS) {
@@ -325,7 +365,6 @@ export function seedDatabaseIfEmpty(): void {
         JSON.stringify(loc.departments)
       );
 
-      // Seed historical hourly patterns
       if (!loc.sparseHistory) {
         for (let day = 0; day < 7; day++) {
           const isWeekend = day === 0 || day === 6;
@@ -345,12 +384,109 @@ export function seedDatabaseIfEmpty(): void {
           }
         }
       } else {
-        // Sparse history for limited-data demonstration
         insertHist.run(loc.id, loc.departments[0], 1, 11, 15, 2);
       }
     }
 
-    // Seed realistic community reports (relative to current time)
+    // Seed DEMO staff counter token states
+    const demoStaff: Array<{
+      id: string;
+      locationId: string;
+      counterName: string;
+      department: string;
+      token: number;
+      status: CounterStatus;
+      note: string | null;
+      avgMins: number;
+      minsAgo: number;
+    }> = [
+      {
+        id: 'staff-rto-lr',
+        locationId: 'coimbatore-rto',
+        counterName: 'Counter 3',
+        department: 'License Renewal',
+        token: 42,
+        status: 'open',
+        note: null,
+        avgMins: 4.5,
+        minsAgo: 3,
+      },
+      {
+        id: 'staff-rto-vr',
+        locationId: 'coimbatore-rto',
+        counterName: 'Counter 2',
+        department: 'Vehicle Registration',
+        token: 18,
+        status: 'break',
+        note: 'Closed for lunch (reopens 2:30 PM)',
+        avgMins: 5.0,
+        minsAgo: 12,
+      },
+      {
+        id: 'staff-gh-reg',
+        locationId: 'coimbatore-gh',
+        counterName: 'Counter 1',
+        department: 'Registration counter',
+        token: 64,
+        status: 'open',
+        note: null,
+        avgMins: 2.2,
+        minsAgo: 4,
+      },
+      {
+        id: 'staff-psg-opd',
+        locationId: 'psg-hospital',
+        counterName: 'Counter 1',
+        department: 'General OPD',
+        token: 28,
+        status: 'open',
+        note: null,
+        avgMins: 3.5,
+        minsAgo: 6,
+      },
+      {
+        id: 'staff-psk-doc',
+        locationId: 'passport-seva',
+        counterName: 'Counter 4',
+        department: 'Document Verification',
+        token: 31,
+        status: 'open',
+        note: null,
+        avgMins: 3.0,
+        minsAgo: 5,
+      },
+      {
+        id: 'staff-sbi-cash',
+        locationId: 'sbi-townhall',
+        counterName: 'Counter 2',
+        department: 'Cash Counter',
+        token: 19,
+        status: 'open',
+        note: null,
+        avgMins: 3.0,
+        minsAgo: 7,
+      },
+    ];
+
+    for (const s of demoStaff) {
+      insertStaff.run(
+        s.id,
+        s.locationId,
+        s.counterName,
+        s.department,
+        s.token,
+        s.status,
+        s.note,
+        s.avgMins,
+        minutesAgoISO(s.minsAgo)
+      );
+      // Seed 3 historical token ticks for rolling average calculation
+      insertTokenHist.run(s.locationId, s.department, s.token - 2, minutesAgoISO(s.minsAgo + s.avgMins * 2));
+      insertTokenHist.run(s.locationId, s.department, s.token - 1, minutesAgoISO(s.minsAgo + s.avgMins));
+      insertTokenHist.run(s.locationId, s.department, s.token, minutesAgoISO(s.minsAgo));
+    }
+
+    // Seed DEMO community reports (secondary fallback & trust demo)
     const demoReports: Array<{
       id: string;
       locationId: string;
@@ -360,10 +496,7 @@ export function seedDatabaseIfEmpty(): void {
       language: string;
       rawText: string;
       minsAgo: number;
-      status?: string;
-      flagReason?: string | null;
     }> = [
-      // Coimbatore GH - active, rising crowd
       {
         id: 'demo-r1',
         locationId: 'coimbatore-gh',
@@ -371,166 +504,87 @@ export function seedDatabaseIfEmpty(): void {
         queueSize: 28,
         waitMinutes: 38,
         language: 'ta',
-        rawText: 'Demo: GH registration counter-la 28 peru irukanga, 38 mins wait.',
+        rawText: 'DEMO DATA: GH registration counter-la 28 peru irukanga, 38 mins wait.',
         minsAgo: 12,
       },
       {
         id: 'demo-r2',
         locationId: 'coimbatore-gh',
-        department: 'Registration counter',
-        queueSize: 32,
-        waitMinutes: 42,
-        language: 'en',
-        rawText: 'Demo: Around 32 people at Coimbatore GH registration counter, ~42 mins.',
-        minsAgo: 5,
-      },
-      {
-        id: 'demo-r3',
-        locationId: 'coimbatore-gh',
-        department: 'Registration counter',
-        queueSize: 22,
-        waitMinutes: 30,
-        language: 'en',
-        rawText: 'Demo: Registration line moving slowly, 30 mins wait.',
-        minsAgo: 38,
-      },
-      {
-        id: 'demo-r4',
-        locationId: 'coimbatore-gh',
         department: 'Pharmacy',
         queueSize: 16,
         waitMinutes: 20,
         language: 'ta',
-        rawText: 'Demo: GH pharmacy 20 mins wait.',
+        rawText: 'DEMO DATA: GH pharmacy 20 mins wait.',
         minsAgo: 18,
       },
-      // PSG Hospitals - moderate
       {
-        id: 'demo-r5',
-        locationId: 'psg-hospital',
-        department: 'Registration counter',
-        queueSize: 14,
-        waitMinutes: 18,
-        language: 'en',
-        rawText: 'Demo: PSG registration has ~14 people, 18 min wait.',
-        minsAgo: 14,
-      },
-      {
-        id: 'demo-r6',
-        locationId: 'psg-hospital',
-        department: 'General OPD',
-        queueSize: 18,
-        waitMinutes: 22,
-        language: 'en',
-        rawText: 'Demo: PSG OPD 22 minutes waiting.',
-        minsAgo: 25,
-      },
-      // Ganga Hospital - shortest hospital wait!
-      {
-        id: 'demo-r7',
+        id: 'demo-r3',
         locationId: 'ganga-hospital',
         department: 'Registration counter',
         queueSize: 6,
         waitMinutes: 9,
         language: 'en',
-        rawText: 'Demo: Ganga Hospital registration is super fast, 9 mins.',
+        rawText: 'DEMO DATA: Ganga Hospital registration is fast, 9 mins.',
         minsAgo: 9,
       },
       {
-        id: 'demo-r8',
+        id: 'demo-r4',
         locationId: 'ganga-hospital',
         department: 'Registration counter',
         queueSize: 8,
         waitMinutes: 11,
         language: 'ta',
-        rawText: 'Demo: Ganga hospital-la 8 peru dhaan, 11 mins.',
+        rawText: 'DEMO DATA: Ganga hospital-la 8 peru dhaan, 11 mins.',
         minsAgo: 22,
       },
-      // KMCH
       {
-        id: 'demo-r9',
+        id: 'demo-r5',
         locationId: 'kmch-hospital',
         department: 'Registration counter',
         queueSize: 12,
         waitMinutes: 16,
         language: 'en',
-        rawText: 'Demo: KMCH registration 16 min wait.',
+        rawText: 'DEMO DATA: KMCH registration 16 min wait.',
         minsAgo: 19,
       },
-      // Coimbatore RTO - heavy
       {
-        id: 'demo-r10',
-        locationId: 'coimbatore-rto',
-        department: 'License Renewal',
-        queueSize: 42,
-        waitMinutes: 52,
-        language: 'en',
-        rawText: 'Demo: Central RTO license renewal is very crowded, 52 mins.',
-        minsAgo: 10,
-      },
-      {
-        id: 'demo-r11',
-        locationId: 'coimbatore-rto',
-        department: 'License Renewal',
-        queueSize: 38,
-        waitMinutes: 48,
-        language: 'ta',
-        rawText: 'Demo: RTO-la romba kootam, 48 mins aagum.',
-        minsAgo: 28,
-      },
-      // Passport Seva
-      {
-        id: 'demo-r12',
-        locationId: 'passport-seva',
-        department: 'Document Verification',
-        queueSize: 15,
-        waitMinutes: 22,
-        language: 'hi',
-        rawText: 'Demo: Passport Seva mein 15 log hain, 22 minute wait.',
-        minsAgo: 16,
-      },
-      // Taluk Office - EXPIRED report (> 150 mins ago) to demonstrate expiry filtering
-      {
-        id: 'demo-r13',
+        id: 'demo-r6',
         locationId: 'taluk-office',
         department: 'Certificate Counter',
         queueSize: 25,
         waitMinutes: 35,
         language: 'en',
-        rawText: 'Demo: Morning report (expired) at Taluk Office.',
+        rawText: 'DEMO DATA: Morning report (expired) at Taluk Office.',
         minsAgo: 185,
       },
-      // SBI Town Hall
       {
-        id: 'demo-r14',
-        locationId: 'sbi-townhall',
+        id: 'demo-r7',
+        locationId: 'indian-bank-rspuram',
         department: 'Cash Counter',
-        queueSize: 19,
-        waitMinutes: 24,
+        queueSize: 9,
+        waitMinutes: 14,
         language: 'en',
-        rawText: 'Demo: SBI Town Hall cash counter ~24 mins.',
-        minsAgo: 11,
+        rawText: 'DEMO DATA: Single report at Indian Bank RS Puram.',
+        minsAgo: 14,
       },
-      // Annapoorna RS Puram
       {
-        id: 'demo-r15',
+        id: 'demo-r8',
         locationId: 'annapoorna-rspuram',
         department: 'Family Dining',
         queueSize: 14,
         waitMinutes: 18,
         language: 'en',
-        rawText: 'Demo: Annapoorna RS Puram waiting ~18 mins for family table.',
+        rawText: 'DEMO DATA: Annapoorna RS Puram waiting ~18 mins.',
         minsAgo: 8,
       },
-      // Haribhavanam Peelamedu
       {
-        id: 'demo-r16',
+        id: 'demo-r9',
         locationId: 'haribhavanam-peelamedu',
         department: 'Dine-in',
         queueSize: 7,
         waitMinutes: 10,
         language: 'en',
-        rawText: 'Demo: Haribhavanam Peelamedu 10 mins wait.',
+        rawText: 'DEMO DATA: Haribhavanam Peelamedu 10 mins wait.',
         minsAgo: 15,
       },
     ];
@@ -545,8 +599,8 @@ export function seedDatabaseIfEmpty(): void {
         r.language,
         r.rawText,
         'demo-seed',
-        r.status ?? 'valid',
-        r.flagReason ?? null,
+        'valid',
+        null,
         minutesAgoISO(r.minsAgo)
       );
     }
@@ -672,6 +726,139 @@ export function getRecentReports(limit = 30): QueueReport[] {
     isDemo: Boolean(row.is_demo),
     createdAt: row.created_at,
   }));
+}
+
+export function getStaffCountersForLocation(locationId: string): StaffCounterUpdate[] {
+  const rows = db
+    .prepare(
+      `SELECT s.*, l.name as location_name
+       FROM staff_counters s
+       JOIN locations l ON l.id = s.location_id
+       WHERE s.location_id = ?
+       ORDER BY s.updated_at DESC`
+    )
+    .all(locationId) as Array<{
+    id: string;
+    location_id: string;
+    location_name: string;
+    counter_name: string;
+    department: string;
+    current_token: number | null;
+    status: CounterStatus;
+    status_note: string | null;
+    avg_service_minutes: number;
+    is_demo: number;
+    updated_at: string;
+  }>;
+
+  return rows.map((row) => ({
+    id: row.id,
+    locationId: row.location_id,
+    locationName: row.location_name,
+    counterName: row.counter_name,
+    department: row.department,
+    currentToken: row.current_token,
+    status: row.status,
+    statusNote: row.status_note,
+    avgServiceMinutes: row.avg_service_minutes,
+    isDemo: Boolean(row.is_demo),
+    updatedAt: row.updated_at,
+  }));
+}
+
+export function upsertStaffCounterUpdate(params: {
+  locationId: string;
+  counterName: string;
+  department: string;
+  currentToken: number | null;
+  status: CounterStatus;
+  statusNote: string | null;
+}): StaffCounterUpdate {
+  const { locationId, counterName, department, currentToken, status, statusNote } = params;
+  const nowIso = new Date().toISOString();
+
+  const existing = db
+    .prepare(
+      `SELECT * FROM staff_counters
+       WHERE location_id = ? AND lower(department) = lower(?)
+       LIMIT 1`
+    )
+    .get(locationId, department) as
+    | { id: string; current_token: number | null; avg_service_minutes: number }
+    | undefined;
+
+  let avgServiceMinutes = existing?.avg_service_minutes ?? 4.0;
+
+  if (currentToken !== null) {
+    db.prepare(
+      `INSERT INTO staff_token_history (location_id, department, token_number, recorded_at)
+       VALUES (?, ?, ?, ?)`
+    ).run(locationId, department, currentToken, nowIso);
+
+    const histRows = db
+      .prepare(
+        `SELECT token_number, recorded_at FROM staff_token_history
+         WHERE location_id = ? AND lower(department) = lower(?)
+         ORDER BY recorded_at DESC
+         LIMIT 6`
+      )
+      .all(locationId, department) as Array<{ token_number: number; recorded_at: string }>;
+
+    if (histRows.length >= 2) {
+      const intervals: number[] = [];
+      for (let i = 0; i < histRows.length - 1; i++) {
+        const newer = histRows[i];
+        const older = histRows[i + 1];
+        const tokenDiff = newer.token_number - older.token_number;
+        const minsDiff =
+          (new Date(newer.recorded_at).getTime() - new Date(older.recorded_at).getTime()) /
+          60_000;
+        if (tokenDiff > 0 && minsDiff >= 0.2 && minsDiff <= 120) {
+          intervals.push(minsDiff / tokenDiff);
+        }
+      }
+      if (intervals.length > 0) {
+        const rolling = intervals.reduce((a, b) => a + b, 0) / intervals.length;
+        avgServiceMinutes = Math.round(Math.min(20, Math.max(1.5, rolling)) * 10) / 10;
+      }
+    }
+  }
+
+  const finalToken = currentToken ?? existing?.current_token ?? null;
+  const id = existing?.id ?? `staff-${locationId}-${department.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+
+  if (existing) {
+    db.prepare(
+      `UPDATE staff_counters
+       SET counter_name = ?, current_token = ?, status = ?, status_note = ?,
+           avg_service_minutes = ?, is_demo = 0, updated_at = ?
+       WHERE id = ?`
+    ).run(counterName, finalToken, status, statusNote, avgServiceMinutes, nowIso, id);
+  } else {
+    db.prepare(
+      `INSERT INTO staff_counters
+       (id, location_id, counter_name, department, current_token, status, status_note, avg_service_minutes, is_demo, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
+    ).run(id, locationId, counterName, department, finalToken, status, statusNote, avgServiceMinutes, nowIso);
+  }
+
+  const loc = db
+    .prepare('SELECT name FROM locations WHERE id = ?')
+    .get(locationId) as { name: string } | undefined;
+
+  return {
+    id,
+    locationId,
+    locationName: loc?.name,
+    counterName,
+    department,
+    currentToken: finalToken,
+    status,
+    statusNote,
+    avgServiceMinutes,
+    isDemo: false,
+    updatedAt: nowIso,
+  };
 }
 
 export function getHistoricalPatterns(locationId: string): HistoricalPattern[] {

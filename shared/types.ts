@@ -6,6 +6,10 @@ export type ConfidenceLevel = 'high' | 'medium' | 'low';
 
 export type CrowdLevel = 'short' | 'moderate' | 'heavy' | 'unknown';
 
+export type CounterStatus = 'open' | 'closed' | 'break';
+
+export type DataSourceType = 'staff' | 'community' | 'historical' | 'none';
+
 export type ReportStatus =
   | 'valid'
   | 'flagged_duplicate'
@@ -42,6 +46,20 @@ export interface QueueReport {
   createdAt: string; // ISO timestamp
 }
 
+export interface StaffCounterUpdate {
+  id: string;
+  locationId: string;
+  locationName?: string;
+  counterName: string;
+  department: string;
+  currentToken: number | null;
+  status: CounterStatus;
+  statusNote: string | null;
+  avgServiceMinutes: number;
+  isDemo: boolean;
+  updatedAt: string; // ISO timestamp
+}
+
 export interface HistoricalPattern {
   locationId: string;
   department: string;
@@ -49,6 +67,16 @@ export interface HistoricalPattern {
   hourOfDay: number; // 0 .. 23
   avgWaitMinutes: number;
   sampleCount: number;
+}
+
+export interface CalculationInputs {
+  dataSource: DataSourceType;
+  staffToken?: number | null;
+  avgServiceMinutes?: number | null;
+  validReports: number;
+  freshestMinutesAgo: number | null;
+  historicalAvg?: number | null;
+  formula: string;
 }
 
 export interface DepartmentAggregate {
@@ -60,15 +88,23 @@ export interface DepartmentAggregate {
   expiredCount: number;
   freshestMinutesAgo: number | null;
   confidenceLevel: ConfidenceLevel;
-  confidenceScore: number; // 0 - 100
   confidenceReason: string;
   crowdLevel: CrowdLevel;
-  predicted30Min: number | null;
-  predicted60Min: number | null;
-  predictionConfidence: ConfidenceLevel;
-  predictionNote: string;
+  estimated30Min: number | null;
+  estimated60Min: number | null;
+  estimateConfidence: ConfidenceLevel;
+  estimateNote: string;
   trend: 'rising' | 'falling' | 'steady' | 'unknown';
   bestVisitWindow: string;
+  // Staff token fields (Task 1 & 5)
+  staffToken: number | null;
+  staffCounterName: string | null;
+  staffStatus: CounterStatus | null;
+  staffStatusNote: string | null;
+  staffUpdatedAt: string | null;
+  avgServiceMinutes: number | null;
+  dataSource: DataSourceType;
+  calculationInputs: CalculationInputs;
 }
 
 export interface NearbyAlternative {
@@ -77,7 +113,7 @@ export interface NearbyAlternative {
   category: LocationCategory;
   distanceKm: number;
   reportedWaitMinutes: number | null;
-  predicted30Min: number | null;
+  estimated30Min: number | null;
   crowdLevel: CrowdLevel;
   confidenceLevel: ConfidenceLevel;
   timeSavedMinutes: number | null;
@@ -88,20 +124,54 @@ export interface LocationSummary extends LocationRecord {
   overallQueueSize: number | null;
   crowdLevel: CrowdLevel;
   confidenceLevel: ConfidenceLevel;
-  confidenceScore: number;
   freshestMinutesAgo: number | null;
   totalValidReports: number;
   totalFlaggedReports: number;
   totalExpiredReports: number;
-  predicted30Min: number | null;
-  predicted60Min: number | null;
-  predictionConfidence: ConfidenceLevel;
-  predictionNote: string;
+  estimated30Min: number | null;
+  estimated60Min: number | null;
+  estimateConfidence: ConfidenceLevel;
+  estimateNote: string;
   trend: 'rising' | 'falling' | 'steady' | 'unknown';
   bestVisitWindow: string;
   distanceKm: number;
+  // Staff live token summary
+  nowServingToken: number | null;
+  staffStatus: CounterStatus | null;
+  staffStatusNote: string | null;
+  staffUpdatedAt: string | null;
+  avgServiceMinutes: number | null;
+  dataSource: DataSourceType;
   departmentsDetail: DepartmentAggregate[];
   alternatives: NearbyAlternative[];
+}
+
+export interface CitizenTokenEstimate {
+  locationId: string;
+  locationName: string;
+  department: string;
+  myToken: number;
+  currentToken: number;
+  tokensAhead: number;
+  avgServiceMinutes: number;
+  minMinutes: number;
+  maxMinutes: number;
+  rangeText: string;
+  staffStatus: CounterStatus | null;
+  dataSource: DataSourceType;
+}
+
+export interface RtoChecklistTranslation {
+  title: string;
+  documents: string[];
+  steps: string[];
+  feesNote: string;
+}
+
+export interface RtoChecklistItem {
+  id: string;
+  keywords: string[];
+  translations: Record<LanguageCode, RtoChecklistTranslation>;
 }
 
 export type VoiceFlowStep =
@@ -109,6 +179,7 @@ export type VoiceFlowStep =
   | 'report_place'
   | 'report_department'
   | 'report_metrics'
+  | 'report_disambiguate'
   | 'report_confirm'
   | 'check_query';
 
@@ -116,6 +187,7 @@ export interface VoiceDraftReport {
   locationId?: string;
   locationName?: string;
   department?: string;
+  ambiguousOptions?: string[];
   queueSize?: number;
   waitMinutes?: number;
   rawText?: string;
@@ -128,6 +200,7 @@ export interface VoiceInterpretRequest {
   draft: VoiceDraftReport;
   sessionId: string;
   speechConfidence?: number;
+  staffMode?: boolean;
   userLat?: number;
   userLng?: number;
 }
@@ -138,9 +211,24 @@ export interface VoiceInterpretResponse {
   draft: VoiceDraftReport;
   needsRepeat?: boolean;
   needsClarification?: boolean;
+  needsDisambiguation?: boolean;
+  disambiguationOptions?: string[];
   confirmationRequired?: boolean;
   submittedReport?: QueueReport;
+  staffUpdate?: StaffCounterUpdate;
+  citizenEstimate?: CitizenTokenEstimate;
+  checklist?: RtoChecklistItem;
   matchedLocations?: LocationSummary[];
-  detectedIntent?: 'report' | 'check' | 'confirm' | 'cancel' | 'unclear' | 'unknown';
+  detectedIntent?:
+    | 'report'
+    | 'check'
+    | 'citizen_token'
+    | 'staff_update'
+    | 'checklist'
+    | 'confirm'
+    | 'cancel'
+    | 'out_of_scope'
+    | 'unclear'
+    | 'unknown';
   detectedLanguages?: string[];
 }

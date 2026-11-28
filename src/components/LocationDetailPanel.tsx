@@ -4,12 +4,15 @@ import {
   ArrowDownRight,
   ArrowRight,
   ArrowUpRight,
+  ChevronDown,
+  ChevronUp,
   Clock,
+  HelpCircle,
   MapPin,
   Navigation,
   PlusCircle,
   ShieldCheck,
-  Sparkles,
+  Ticket,
   Users,
 } from 'lucide-react';
 import type {
@@ -18,6 +21,7 @@ import type {
   LocationSummary,
   QueueReport,
 } from '../../shared/types';
+import { UI_TEXT } from '../i18n';
 
 interface LocationDetailPanelProps {
   location: LocationSummary | null;
@@ -27,7 +31,7 @@ interface LocationDetailPanelProps {
   onSelectLocation: (id: string) => void;
 }
 
-function ConfidenceBadge({ level, score }: { level: ConfidenceLevel; score?: number }) {
+function ConfidenceBadge({ level }: { level: ConfidenceLevel }) {
   const styles =
     level === 'high'
       ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
@@ -40,9 +44,16 @@ function ConfidenceBadge({ level, score }: { level: ConfidenceLevel; score?: num
       className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold capitalize ${styles}`}
     >
       <ShieldCheck className="h-3 w-3" />
-      {level} confidence{score !== undefined ? ` (${score}%)` : ''}
+      {level} confidence
     </span>
   );
+}
+
+function formatUpdatedAge(iso: string | null, justNowLabel: string): string {
+  if (!iso) return '';
+  const mins = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60_000));
+  if (mins <= 1) return justNowLabel;
+  return `Updated ${mins}m ago`;
 }
 
 export function LocationDetailPanel({
@@ -52,23 +63,30 @@ export function LocationDetailPanel({
   onReportSubmitted,
   onSelectLocation,
 }: LocationDetailPanelProps) {
+  const t = UI_TEXT[language];
   const [dept, setDept] = useState('');
   const [queueSize, setQueueSize] = useState('20');
   const [waitMinutes, setWaitMinutes] = useState('25');
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [showCalc, setShowCalc] = useState(false);
 
   if (!location) {
     return (
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-500">
-        Select a hospital, office, bank, or restaurant on the map or list to view live queue intelligence and AI predictions.
+      <div className="rounded-2xl border border-[#A9A39A]/45 bg-white p-6 text-center text-sm text-[#5B626E]">
+        Select a place on the map or list to view live token status, estimates, and alternatives.
       </div>
     );
   }
 
-  const selectedDept = dept && location.departments.includes(dept)
-    ? dept
-    : location.departments[0] ?? 'General';
+  const selectedDept =
+    dept && location.departments.includes(dept)
+      ? dept
+      : location.departments[0] ?? 'General';
+
+  const primaryDept =
+    location.departmentsDetail.find((d) => d.dataSource === 'staff') ??
+    location.departmentsDetail[0];
 
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -93,89 +111,137 @@ export function LocationDetailPanel({
         onReportSubmitted(data.report);
         setFeedback(
           data.report.status === 'valid'
-            ? 'Report saved! Community median and AI predictions updated.'
-            : `Report saved but flagged (${data.report.status.replace('_', ' ')}): ${data.report.flagReason}`
+            ? 'Report saved! Estimate updated.'
+            : `Flagged (${data.report.status.replace('_', ' ')}): ${data.report.flagReason}`
         );
       } else {
         setFeedback(data.error ?? 'Failed to submit report.');
       }
     } catch {
-      setFeedback('Network error while submitting report.');
+      setFeedback(t.serverError);
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+    <div className="space-y-4 rounded-2xl border border-[#A9A39A]/45 bg-white p-4 shadow-sm">
       {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-3">
+      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[#A9A39A]/30 pb-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-lg font-bold text-slate-900">{location.name}</h3>
+            <h3 className="text-lg font-bold text-[#2E3440]">{location.name}</h3>
             {location.isDemo && (
-              <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-slate-600">
-                Demo Location
+              <span className="rounded-md bg-[#F2EFEA] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[#5B626E]">
+                {t.demoData}
+              </span>
+            )}
+            <span
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${
+                location.dataSource === 'staff'
+                  ? 'bg-emerald-100 text-emerald-800'
+                  : 'bg-amber-100 text-amber-800'
+              }`}
+            >
+              {location.dataSource === 'staff' ? t.verifiedByStaff : t.communityReport}
+            </span>
+          </div>
+          <p className="mt-0.5 flex items-center gap-1.5 text-xs text-[#5B626E]">
+            <MapPin className="h-3.5 w-3.5 text-[#A9A39A]" />
+            {location.address} · {location.distanceKm} km
+          </p>
+        </div>
+        <ConfidenceBadge level={location.confidenceLevel} />
+      </div>
+
+      {/* Live Staff Token Banner (Task 1) */}
+      {location.nowServingToken !== null && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-950">
+          <div className="flex items-center gap-2 font-bold">
+            <Ticket className="h-4 w-4 text-emerald-700" />
+            <span>
+              {t.nowServing} #{location.nowServingToken}
+            </span>
+            {location.avgServiceMinutes && (
+              <span className="font-normal text-emerald-800">
+                (~{location.avgServiceMinutes} min/token)
               </span>
             )}
           </div>
-          <p className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">
-            <MapPin className="h-3.5 w-3.5 text-slate-400" />
-            {location.address} · {location.distanceKm} km away
-          </p>
-        </div>
-        <ConfidenceBadge level={location.confidenceLevel} score={location.confidenceScore} />
-      </div>
-
-      {/* Community Reported vs AI Predicted */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-600">
-              Community Reported
+          <div className="flex items-center gap-2">
+            <span
+              className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                location.staffStatus === 'open'
+                  ? 'bg-emerald-700 text-white'
+                  : 'bg-amber-600 text-white'
+              }`}
+            >
+              {location.staffStatus ?? 'open'}
             </span>
-            <Users className="h-4 w-4 text-slate-500" />
+            <span className="text-[11px] text-emerald-800">
+              {formatUpdatedAge(location.staffUpdatedAt, t.updatedJustNow)}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Community Reported vs Honest Estimate */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="rounded-xl border border-[#A9A39A]/40 bg-[#F2EFEA]/70 p-3.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#5B626E]">
+              {t.communityReport}
+            </span>
+            <Users className="h-4 w-4 text-[#5B626E]" />
           </div>
           <div className="mt-2 flex items-baseline gap-2">
-            <span className="text-2xl font-extrabold text-slate-900">
+            <span className="text-2xl font-extrabold text-[#2E3440]">
               {location.overallWaitMinutes !== null
                 ? `${location.overallWaitMinutes} mins`
                 : 'No active report'}
             </span>
             {location.overallQueueSize !== null && (
-              <span className="text-xs font-medium text-slate-600">
+              <span className="text-xs font-medium text-[#5B626E]">
                 (~{location.overallQueueSize} people)
               </span>
             )}
           </div>
-          <p className="mt-1.5 text-xs text-slate-600">
+          <p className="mt-1.5 text-xs text-[#5B626E]">
             {location.freshestMinutesAgo !== null
-              ? `Freshest report ${location.freshestMinutesAgo}m ago · ${location.totalValidReports} valid`
+              ? `Freshest ${location.freshestMinutesAgo}m ago · ${location.totalValidReports} valid`
               : location.totalExpiredReports > 0
                 ? `${location.totalExpiredReports} expired report(s) hidden (>120m)`
-                : 'Waiting for first live report'}
+                : 'No recent crowd report'}
           </p>
         </div>
 
         <div className="rounded-xl border border-[#B9572F]/30 bg-[#B9572F]/6 p-3.5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold uppercase tracking-wider text-[#B9572F]">
-              AI Predicted Wait
+              {t.estimateLabel}
             </span>
-            <Sparkles className="h-4 w-4 text-[#B9572F]" />
+            <button
+              type="button"
+              onClick={() => setShowCalc((v) => !v)}
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#B9572F] hover:underline"
+            >
+              <HelpCircle className="h-3.5 w-3.5" />
+              {t.howCalculated}
+              {showCalc ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+            </button>
           </div>
           <div className="mt-2 flex items-center gap-4">
             <div>
               <span className="block text-[11px] text-[#B9572F]">In 30 mins</span>
               <span className="text-xl font-extrabold text-[#2E3440]">
-                {location.predicted30Min !== null ? `~${location.predicted30Min}m` : 'N/A'}
+                {location.estimated30Min !== null ? `~${location.estimated30Min}m` : 'N/A'}
               </span>
             </div>
             <div className="h-7 w-px bg-[#A9A39A]/40" />
             <div>
               <span className="block text-[11px] text-[#B9572F]">In 60 mins</span>
               <span className="text-xl font-extrabold text-[#2E3440]">
-                {location.predicted60Min !== null ? `~${location.predicted60Min}m` : 'N/A'}
+                {location.estimated60Min !== null ? `~${location.estimated60Min}m` : 'N/A'}
               </span>
             </div>
             <div className="ml-auto flex items-center gap-1 rounded-lg bg-white px-2 py-1 text-xs font-semibold text-[#2E3440] border border-[#A9A39A]/40">
@@ -198,11 +264,30 @@ export function LocationDetailPanel({
             </div>
           </div>
           <p className="mt-1.5 text-[11px] text-[#2E3440]/85">
-            <strong className="capitalize">{location.predictionConfidence} confidence:</strong>{' '}
-            {location.predictionNote}
+            {location.estimateNote}
           </p>
         </div>
       </div>
+
+      {/* How is this calculated? Expander (Task 5) */}
+      {showCalc && primaryDept && (
+        <div className="rounded-xl border border-[#A9A39A]/50 bg-[#F2EFEA] p-3 text-xs text-[#2E3440] space-y-1">
+          <div className="font-bold">Calculation Inputs ({primaryDept.department})</div>
+          <div>
+            <strong>Formula:</strong> {primaryDept.calculationInputs.formula}
+          </div>
+          <div className="flex flex-wrap gap-3 text-[11px] text-[#5B626E]">
+            <span>Source: {primaryDept.calculationInputs.dataSource}</span>
+            <span>Valid reports: {primaryDept.calculationInputs.validReports}</span>
+            {primaryDept.calculationInputs.staffToken !== null && (
+              <span>Staff token: #{primaryDept.calculationInputs.staffToken}</span>
+            )}
+            {primaryDept.calculationInputs.historicalAvg !== null && (
+              <span>Historical hour avg: {primaryDept.calculationInputs.historicalAvg}m</span>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Best Visiting Window */}
       <div className="flex items-center gap-2 rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-xs text-emerald-900">
@@ -212,29 +297,30 @@ export function LocationDetailPanel({
         </span>
       </div>
 
-      {/* Department Breakdown */}
+      {/* Department & Counter Breakdown */}
       <div>
-        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
-          Departments & Counters
+        <h4 className="text-xs font-bold uppercase tracking-wider text-[#5B626E] mb-2">
+          Counters &amp; Departments
         </h4>
-        <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+        <div className="divide-y divide-[#A9A39A]/25 rounded-xl border border-[#A9A39A]/40">
           {location.departmentsDetail.map((d) => (
             <div
               key={d.department}
               className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
             >
-              <span className="font-semibold text-slate-800">{d.department}</span>
-              <div className="flex items-center gap-3 text-slate-600">
+              <div>
+                <span className="font-semibold text-[#2E3440]">{d.department}</span>
+                {d.staffToken !== null && (
+                  <span className="ml-2 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                    Token #{d.staffToken} ({d.staffStatus ?? 'open'})
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-3 text-[#5B626E]">
                 <span>
-                  Reported:{' '}
-                  <strong className="text-slate-900">
-                    {d.reportedWaitMinutes !== null ? `${d.reportedWaitMinutes}m` : 'Expired/None'}
-                  </strong>
-                </span>
-                <span>
-                  AI +30m:{' '}
+                  Est +30m:{' '}
                   <strong className="text-[#B9572F]">
-                    {d.predicted30Min !== null ? `~${d.predicted30Min}m` : 'N/A'}
+                    {d.estimated30Min !== null ? `~${d.estimated30Min}m` : 'N/A'}
                   </strong>
                 </span>
                 <ConfidenceBadge level={d.confidenceLevel} />
@@ -247,8 +333,8 @@ export function LocationDetailPanel({
       {/* Smart Nearby Alternatives */}
       {location.alternatives.length > 0 && (
         <div>
-          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
-            Smart Nearby Alternatives
+          <h4 className="text-xs font-bold uppercase tracking-wider text-[#5B626E] mb-2">
+            Nearby Alternatives
           </h4>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {location.alternatives.map((alt) => (
@@ -256,13 +342,13 @@ export function LocationDetailPanel({
                 key={alt.locationId}
                 type="button"
                 onClick={() => onSelectLocation(alt.locationId)}
-                className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-left hover:border-teal-400 hover:bg-teal-50/40 transition"
+                className="flex items-center justify-between rounded-xl border border-[#A9A39A]/40 bg-[#F2EFEA]/60 p-2.5 text-left hover:border-[#B9572F] transition"
               >
                 <div>
-                  <div className="text-xs font-bold text-slate-900">{alt.name}</div>
-                  <div className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500">
+                  <div className="text-xs font-bold text-[#2E3440]">{alt.name}</div>
+                  <div className="mt-0.5 flex items-center gap-1 text-[11px] text-[#5B626E]">
                     <Navigation className="h-3 w-3" /> {alt.distanceKm} km ·{' '}
-                    {alt.reportedWaitMinutes ?? alt.predicted30Min} mins wait
+                    {alt.reportedWaitMinutes ?? alt.estimated30Min}m wait
                   </div>
                 </div>
                 {alt.timeSavedMinutes !== null && alt.timeSavedMinutes > 0 && (
@@ -276,15 +362,15 @@ export function LocationDetailPanel({
         </div>
       )}
 
-      {/* Quick Manual Report Form */}
+      {/* Quick Manual Report Form (Fallback) */}
       <form
         onSubmit={handleManualSubmit}
-        className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2.5"
+        className="rounded-xl border border-[#A9A39A]/40 bg-[#F2EFEA]/60 p-3 space-y-2.5"
       >
         <div className="flex items-center justify-between">
           <span className="text-xs font-bold text-[#2E3440] flex items-center gap-1.5">
             <PlusCircle className="h-4 w-4 text-[#B9572F]" />
-            Submit Manual Queue Report (No Mic Needed)
+            {t.manualReportTitle}
           </span>
         </div>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
@@ -292,7 +378,7 @@ export function LocationDetailPanel({
             value={selectedDept}
             onChange={(e) => setDept(e.target.value)}
             aria-label="Department"
-            className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-800"
+            className="rounded-lg border border-[#A9A39A]/60 bg-white px-2.5 py-2 text-xs text-[#2E3440]"
           >
             {location.departments.map((d) => (
               <option key={d} value={d}>
@@ -308,17 +394,17 @@ export function LocationDetailPanel({
             onChange={(e) => setQueueSize(e.target.value)}
             placeholder="People"
             aria-label="People waiting"
-            className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-800"
+            className="rounded-lg border border-[#A9A39A]/60 bg-white px-2.5 py-2 text-xs text-[#2E3440]"
           />
           <input
             type="number"
             min={0}
-            max={360}
+            max={480}
             value={waitMinutes}
             onChange={(e) => setWaitMinutes(e.target.value)}
             placeholder="Wait (mins)"
             aria-label="Estimated wait minutes"
-            className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-800"
+            className="rounded-lg border border-[#A9A39A]/60 bg-white px-2.5 py-2 text-xs text-[#2E3440]"
           />
         </div>
         <div className="flex items-center justify-between gap-2">
@@ -327,7 +413,7 @@ export function LocationDetailPanel({
             disabled={submitting}
             className="rounded-lg bg-[#B9572F] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#9e4724] disabled:opacity-50 transition"
           >
-            {submitting ? 'Saving...' : 'Submit & Update AI'}
+            {submitting ? t.processing : t.submitUpdate}
           </button>
           {feedback && (
             <span className="flex items-center gap-1 text-[11px] font-medium text-[#2E3440]">

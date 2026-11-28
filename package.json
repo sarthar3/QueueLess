@@ -9,6 +9,7 @@
     "dev:server": "tsx watch server/index.ts",
     "dev:client": "vite",
     "build": "vite build && tsc --noEmit",
+    "test": "tsx --test tests/parsers.test.ts",
     "start": "NODE_ENV=production tsx server/index.ts"
   },
   "dependencies": {

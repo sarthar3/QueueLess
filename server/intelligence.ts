@@ -1,17 +1,21 @@
 import type {
+  CitizenTokenEstimate,
   ConfidenceLevel,
   CrowdLevel,
+  DataSourceType,
   DepartmentAggregate,
   HistoricalPattern,
   LocationRecord,
   LocationSummary,
   NearbyAlternative,
   QueueReport,
+  StaffCounterUpdate,
 } from '../shared/types.js';
 import {
   getAllLocations,
   getHistoricalPatterns,
   getReportsForLocation,
+  getStaffCountersForLocation,
 } from './db.js';
 
 export const REPORT_EXPIRY_MINUTES = 120;
@@ -68,10 +72,9 @@ export function evaluateNewReport(params: {
 }): { status: QueueReport['status']; flagReason: string | null } {
   const { locationId, department, queueSize, waitMinutes, sessionId } = params;
 
-  // 1. Sanity / plausibility bounds
   if (
     waitMinutes < 0 ||
-    waitMinutes > 360 ||
+    waitMinutes > 480 ||
     queueSize < 0 ||
     queueSize > 800 ||
     (queueSize === 0 && waitMinutes > 25) ||
@@ -91,7 +94,6 @@ export function evaluateNewReport(params: {
 
   const now = Date.now();
 
-  // 2. Duplicate check within short window from same session
   const recentSameSession = existing.find((r) => {
     const ageMins = (now - new Date(r.createdAt).getTime()) / 60_000;
     return r.sessionId === sessionId && ageMins <= DUPLICATE_WINDOW_MINUTES;
@@ -100,11 +102,10 @@ export function evaluateNewReport(params: {
   if (recentSameSession) {
     return {
       status: 'flagged_duplicate',
-      flagReason: `Duplicate submission within ${DUPLICATE_WINDOW_MINUTES} minutes from same session`,
+      flagReason: `Duplicate submission within ${DUPLICATE_WINDOW_MINUTES} minutes from same device`,
     };
   }
 
-  // 3. Statistical outlier check against recent valid reports
   const recentValid = existing.filter(
     (r) => (now - new Date(r.createdAt).getTime()) / 60_000 <= REPORT_EXPIRY_MINUTES
   );
@@ -115,7 +116,7 @@ export function evaluateNewReport(params: {
     if (med > 0 && (waitMinutes > med * 2.8 + 20 || (med > 20 && waitMinutes < med * 0.2))) {
       return {
         status: 'flagged_suspicious',
-        flagReason: `Deviates sharply from recent community median (${med} mins)`,
+        flagReason: `Outlier vs recent community median (${med} mins)`,
       };
     }
   }
@@ -164,9 +165,14 @@ function computeBestVisitWindow(
 function aggregateDepartment(
   department: string,
   allReports: QueueReport[],
+  staffCounters: StaffCounterUpdate[],
   patterns: HistoricalPattern[],
   nowMs: number
 ): DepartmentAggregate {
+  const staff = staffCounters.find(
+    (s) => s.department.toLowerCase() === department.toLowerCase()
+  );
+
   const deptReports = allReports.filter(
     (r) => r.department.toLowerCase() === department.toLowerCase()
   );
@@ -193,7 +199,7 @@ function aggregateDepartment(
       ? Math.round(Math.min(...validRecent.map((r) => r.ageMinutes)))
       : null;
 
-  const reportedWaitMinutes = weightedMedian(
+  const communityWait = weightedMedian(
     validRecent.map((r) => ({
       value: r.waitMinutes,
       weight: Math.exp(-r.ageMinutes / 45),
@@ -207,39 +213,42 @@ function aggregateDepartment(
     }))
   );
 
-  // Confidence scoring (0-100)
-  let confidenceScore = 0;
-  const reasons: string[] = [];
+  // Determine authoritative source: Staff data ALWAYS outranks community reports
+  const staffAgeMins = staff
+    ? Math.max(0, Math.round((nowMs - new Date(staff.updatedAt).getTime()) / 60_000))
+    : null;
+  const hasActiveStaff = Boolean(staff && staffAgeMins !== null && staffAgeMins <= 180);
 
-  if (validRecent.length > 0 && freshestMinutesAgo !== null) {
-    const freshnessPts = Math.max(0, 40 - freshestMinutesAgo * 0.4);
-    const volumePts = Math.min(30, validRecent.length * 12);
+  let dataSource: DataSourceType = 'none';
+  if (hasActiveStaff) dataSource = 'staff';
+  else if (validRecent.length > 0) dataSource = 'community';
 
-    let consistencyPts = 20;
-    if (validRecent.length >= 2) {
-      const waits = validRecent.map((r) => r.waitMinutes);
-      const spread = Math.max(...waits) - Math.min(...waits);
-      consistencyPts = Math.max(5, 30 - spread * 0.7);
+  // Honest confidence from real signals (no arbitrary percentages)
+  let confidenceLevel: ConfidenceLevel = 'low';
+  let confidenceReason = 'No active reports';
+
+  if (hasActiveStaff && staff) {
+    confidenceLevel = staffAgeMins !== null && staffAgeMins <= 60 ? 'high' : 'medium';
+    confidenceReason = `Verified by staff (${staff.counterName}, updated ${staffAgeMins}m ago)`;
+  } else if (validRecent.length >= 2) {
+    const waits = validRecent.map((r) => r.waitMinutes);
+    const spread = Math.max(...waits) - Math.min(...waits);
+    if (freshestMinutesAgo !== null && freshestMinutesAgo <= 45 && spread <= 25) {
+      confidenceLevel = 'high';
+      confidenceReason = `Based on ${validRecent.length} consistent reports (freshest ${freshestMinutesAgo}m ago)`;
+    } else {
+      confidenceLevel = 'medium';
+      confidenceReason = `Based on ${validRecent.length} reports (spread ${spread}m)`;
     }
-
-    confidenceScore = Math.round(freshnessPts + volumePts + consistencyPts);
-    reasons.push(
-      `${validRecent.length} recent report${validRecent.length > 1 ? 's' : ''}`,
-      `freshest ${freshestMinutesAgo}m ago`
-    );
-  } else {
-    confidenceScore = 15;
-    reasons.push(
-      expiredCount > 0
-        ? `only expired reports (>${REPORT_EXPIRY_MINUTES}m old)`
-        : 'no recent community reports'
-    );
+  } else if (validRecent.length === 1) {
+    confidenceLevel = 'low';
+    confidenceReason = `Low confidence – based on 1 report (${freshestMinutesAgo}m ago)`;
+  } else if (expiredCount > 0) {
+    confidenceLevel = 'low';
+    confidenceReason = `Previous reports expired (>${REPORT_EXPIRY_MINUTES}m old)`;
   }
 
-  const confidenceLevel: ConfidenceLevel =
-    confidenceScore >= 70 ? 'high' : confidenceScore >= 40 ? 'medium' : 'low';
-
-  // Trend detection from valid recent reports
+  // Trend detection
   let trend: DepartmentAggregate['trend'] = 'unknown';
   if (validRecent.length >= 2) {
     const sortedByTime = [...validRecent].sort((a, b) => a.ageMinutes - b.ageMinutes);
@@ -251,7 +260,7 @@ function aggregateDepartment(
     else trend = 'steady';
   }
 
-  // Forecasting (+30 min and +60 min)
+  // Estimate (+30m and +60m) — honest formula, never contradicts input without explanation
   const nowDate = new Date(nowMs);
   const day = nowDate.getDay();
   const hour = nowDate.getHours();
@@ -273,64 +282,138 @@ function aggregateDepartment(
   const hasSufficientHistory =
     (histNow?.sampleCount ?? 0) >= 5 && (histNext?.sampleCount ?? 0) >= 5;
 
-  let predicted30Min: number | null = null;
-  let predicted60Min: number | null = null;
-  let predictionConfidence: ConfidenceLevel = 'low';
-  let predictionNote = 'Low confidence – limited historical and recent data';
+  // Staff baseline wait if staff exists (e.g., ~6 tokens typical buffer * avgServiceMinutes)
+  const staffBaselineWait =
+    hasActiveStaff && staff
+      ? staff.status === 'open'
+        ? Math.round(staff.avgServiceMinutes * 6)
+        : Math.round(staff.avgServiceMinutes * 8 + 15)
+      : null;
 
-  const trendSlope =
-    trend === 'rising' ? 6 : trend === 'falling' ? -5 : 0;
+  const effectiveCurrentWait =
+    hasActiveStaff && staffBaselineWait !== null
+      ? communityWait !== null
+        ? Math.round(staffBaselineWait * 0.65 + communityWait * 0.35)
+        : staffBaselineWait
+      : communityWait;
 
-  if (reportedWaitMinutes !== null && hasSufficientHistory && histNow && histNext) {
+  let estimated30Min: number | null = null;
+  let estimated60Min: number | null = null;
+  let estimateConfidence: ConfidenceLevel = confidenceLevel;
+  let estimateNote = confidenceReason;
+  let formula = 'No live or historical inputs available';
+
+  const trendSlope = trend === 'rising' ? 5 : trend === 'falling' ? -5 : 0;
+
+  if (effectiveCurrentWait !== null && hasSufficientHistory && histNow && histNext) {
     const seasonalDelta = histNext.avgWaitMinutes - histNow.avgWaitMinutes;
-    predicted30Min = Math.max(
+    estimated30Min = Math.max(
       2,
-      Math.round(reportedWaitMinutes * 0.7 + (histNow.avgWaitMinutes + seasonalDelta * 0.5) * 0.3 + trendSlope * 0.6)
+      Math.round(effectiveCurrentWait + seasonalDelta * 0.35 + trendSlope * 0.5)
     );
-    predicted60Min = Math.max(
+    estimated60Min = Math.max(
       2,
-      Math.round(reportedWaitMinutes * 0.45 + histNext.avgWaitMinutes * 0.55 + trendSlope * 0.8)
+      Math.round(effectiveCurrentWait * 0.5 + histNext.avgWaitMinutes * 0.5 + trendSlope * 0.7)
     );
-    predictionConfidence = confidenceLevel === 'high' ? 'high' : 'medium';
-    predictionNote =
-      'Blended from live community median, recent momentum, and day/hour historical patterns';
+    estimateNote = hasActiveStaff
+      ? `Anchored on live staff counter (${staff?.avgServiceMinutes}m/token) + historical hour curve`
+      : `Based on ${validRecent.length} recent report(s) + historical hour curve`;
+    formula = hasActiveStaff
+      ? `Staff avg (${staff?.avgServiceMinutes}m/token) + historical delta (${Math.round(seasonalDelta)}m)`
+      : `Weighted median (${communityWait}m) + historical delta (${Math.round(seasonalDelta)}m)`;
+  } else if (effectiveCurrentWait !== null) {
+    estimated30Min = Math.max(2, Math.round(effectiveCurrentWait + trendSlope * 0.5));
+    estimated60Min = Math.max(2, Math.round(effectiveCurrentWait + trendSlope));
+    estimateConfidence = hasActiveStaff ? confidenceLevel : 'low';
+    estimateNote = hasActiveStaff
+      ? `Based on live staff counter (${staff?.avgServiceMinutes}m/token)`
+      : `Low confidence – based on ${validRecent.length} report(s) only (sparse history)`;
+    formula = `Direct projection from current ${hasActiveStaff ? 'staff rate' : 'community median'}`;
   } else if (hasSufficientHistory && histNow && histNext) {
-    predicted30Min = Math.round((histNow.avgWaitMinutes + histNext.avgWaitMinutes) / 2);
-    predicted60Min = Math.round(histNext.avgWaitMinutes);
-    predictionConfidence = 'medium';
-    predictionNote =
-      'Estimated from historical day/hour crowd patterns (no recent live report)';
-  } else if (reportedWaitMinutes !== null) {
-    predicted30Min = Math.max(2, Math.round(reportedWaitMinutes + trendSlope * 0.5));
-    predicted60Min = Math.max(2, Math.round(reportedWaitMinutes + trendSlope));
-    predictionConfidence = 'low';
-    predictionNote =
-      'Low confidence estimate – limited historical data; projected from recent report only';
-  } else if (histNow) {
-    predicted30Min = Math.round(histNow.avgWaitMinutes);
-    predicted60Min = Math.round(histNow.avgWaitMinutes);
-    predictionConfidence = 'low';
-    predictionNote = 'Low confidence estimate – sparse historical data';
+    dataSource = 'historical';
+    estimated30Min = Math.round((histNow.avgWaitMinutes + histNext.avgWaitMinutes) / 2);
+    estimated60Min = Math.round(histNext.avgWaitMinutes);
+    estimateConfidence = 'low';
+    estimateNote = 'Low confidence – historical day/hour average only (no live report)';
+    formula = `Historical average for ${day}:${hour}:00 (${Math.round(histNow.avgWaitMinutes)}m)`;
   }
 
   return {
     department,
-    reportedWaitMinutes,
+    reportedWaitMinutes: communityWait,
     reportedQueueSize,
     validReportCount: validRecent.length,
     flaggedCount,
     expiredCount,
     freshestMinutesAgo,
     confidenceLevel,
-    confidenceScore,
-    confidenceReason: reasons.join(', '),
-    crowdLevel: classifyCrowd(reportedWaitMinutes),
-    predicted30Min,
-    predicted60Min,
-    predictionConfidence,
-    predictionNote,
+    confidenceReason,
+    crowdLevel: classifyCrowd(effectiveCurrentWait),
+    estimated30Min,
+    estimated60Min,
+    estimateConfidence,
+    estimateNote,
     trend,
     bestVisitWindow: computeBestVisitWindow(patterns, department, day),
+    staffToken: staff?.currentToken ?? null,
+    staffCounterName: staff?.counterName ?? null,
+    staffStatus: staff?.status ?? null,
+    staffStatusNote: staff?.statusNote ?? null,
+    staffUpdatedAt: staff?.updatedAt ?? null,
+    avgServiceMinutes: staff?.avgServiceMinutes ?? null,
+    dataSource,
+    calculationInputs: {
+      dataSource,
+      staffToken: staff?.currentToken ?? null,
+      avgServiceMinutes: staff?.avgServiceMinutes ?? null,
+      validReports: validRecent.length,
+      freshestMinutesAgo,
+      historicalAvg: histNow ? Math.round(histNow.avgWaitMinutes) : null,
+      formula,
+    },
+  };
+}
+
+export function computeCitizenTokenEstimate(params: {
+  locationId: string;
+  department?: string;
+  myToken: number;
+}): CitizenTokenEstimate | null {
+  const locations = getAllLocations();
+  const loc = locations.find((l) => l.id === params.locationId);
+  if (!loc) return null;
+
+  const counters = getStaffCountersForLocation(loc.id);
+  const matchedCounter =
+    (params.department
+      ? counters.find((c) => c.department.toLowerCase() === params.department!.toLowerCase())
+      : undefined) ?? counters[0];
+
+  const currentToken = matchedCounter?.currentToken ?? 1;
+  const avgServiceMinutes = matchedCounter?.avgServiceMinutes ?? 4.0;
+  const department = matchedCounter?.department ?? params.department ?? loc.departments[0] ?? 'Counter';
+  const tokensAhead = Math.max(0, params.myToken - currentToken);
+
+  const minMinutes =
+    tokensAhead === 0 ? 0 : Math.max(1, Math.round(tokensAhead * avgServiceMinutes * 0.8));
+  const maxMinutes =
+    tokensAhead === 0
+      ? 5
+      : Math.max(minMinutes + 3, Math.round(tokensAhead * avgServiceMinutes * 1.2));
+
+  return {
+    locationId: loc.id,
+    locationName: loc.name,
+    department,
+    myToken: params.myToken,
+    currentToken,
+    tokensAhead,
+    avgServiceMinutes,
+    minMinutes,
+    maxMinutes,
+    rangeText: `${minMinutes}–${maxMinutes} min`,
+    staffStatus: matchedCounter?.status ?? null,
+    dataSource: matchedCounter ? 'staff' : 'historical',
   };
 }
 
@@ -343,29 +426,34 @@ export function buildLocationSummaries(
 
   const summaries: LocationSummary[] = locations.map((loc: LocationRecord) => {
     const reports = getReportsForLocation(loc.id);
+    const staffCounters = getStaffCountersForLocation(loc.id);
     const patterns = getHistoricalPatterns(loc.id);
 
     const departmentsDetail = loc.departments.map((dept) =>
-      aggregateDepartment(dept, reports, patterns, nowMs)
+      aggregateDepartment(dept, reports, staffCounters, patterns, nowMs)
     );
 
     const activeDepts = departmentsDetail.filter(
+      (d) => d.reportedWaitMinutes !== null || d.staffToken !== null
+    );
+
+    const reportedDepts = departmentsDetail.filter(
       (d) => d.reportedWaitMinutes !== null
     );
 
     const overallWaitMinutes =
-      activeDepts.length > 0
+      reportedDepts.length > 0
         ? Math.round(
-            activeDepts.reduce((s, d) => s + (d.reportedWaitMinutes ?? 0), 0) /
-              activeDepts.length
+            reportedDepts.reduce((s, d) => s + (d.reportedWaitMinutes ?? 0), 0) /
+              reportedDepts.length
           )
         : null;
 
     const overallQueueSize =
-      activeDepts.length > 0
+      reportedDepts.length > 0
         ? Math.round(
-            activeDepts.reduce((s, d) => s + (d.reportedQueueSize ?? 0), 0) /
-              activeDepts.length
+            reportedDepts.reduce((s, d) => s + (d.reportedQueueSize ?? 0), 0) /
+              reportedDepts.length
           )
         : null;
 
@@ -388,47 +476,47 @@ export function buildLocationSummaries(
     const freshestMinutesAgo =
       freshestValues.length > 0 ? Math.min(...freshestValues) : null;
 
-    const primaryDept =
-      activeDepts[0] ?? departmentsDetail[0];
-
-    const confidenceScore = primaryDept ? primaryDept.confidenceScore : 15;
-    const confidenceLevel: ConfidenceLevel =
-      confidenceScore >= 70 ? 'high' : confidenceScore >= 40 ? 'medium' : 'low';
+    const staffDept =
+      departmentsDetail.find((d) => d.dataSource === 'staff') ?? null;
+    const primaryDept = staffDept ?? activeDepts[0] ?? departmentsDetail[0];
 
     return {
       ...loc,
       overallWaitMinutes,
       overallQueueSize,
-      crowdLevel: classifyCrowd(overallWaitMinutes),
-      confidenceLevel,
-      confidenceScore,
+      crowdLevel: primaryDept?.crowdLevel ?? 'unknown',
+      confidenceLevel: primaryDept?.confidenceLevel ?? 'low',
       freshestMinutesAgo,
       totalValidReports,
       totalFlaggedReports,
       totalExpiredReports,
-      predicted30Min: primaryDept?.predicted30Min ?? null,
-      predicted60Min: primaryDept?.predicted60Min ?? null,
-      predictionConfidence: primaryDept?.predictionConfidence ?? 'low',
-      predictionNote:
-        primaryDept?.predictionNote ??
-        'Low confidence – insufficient recent or historical data',
+      estimated30Min: primaryDept?.estimated30Min ?? null,
+      estimated60Min: primaryDept?.estimated60Min ?? null,
+      estimateConfidence: primaryDept?.estimateConfidence ?? 'low',
+      estimateNote:
+        primaryDept?.estimateNote ?? 'No recent reports or staff updates',
       trend: primaryDept?.trend ?? 'unknown',
       bestVisitWindow: primaryDept?.bestVisitWindow ?? 'Insufficient historical data',
       distanceKm: haversineKm(userLat, userLng, loc.lat, loc.lng),
+      nowServingToken: staffDept?.staffToken ?? null,
+      staffStatus: staffDept?.staffStatus ?? null,
+      staffStatusNote: staffDept?.staffStatusNote ?? null,
+      staffUpdatedAt: staffDept?.staffUpdatedAt ?? null,
+      avgServiceMinutes: staffDept?.avgServiceMinutes ?? null,
+      dataSource: primaryDept?.dataSource ?? 'none',
       departmentsDetail,
       alternatives: [],
     };
   });
 
-  // Populate smart nearby alternatives for each location
   for (const loc of summaries) {
     const currentEffectiveWait =
-      loc.overallWaitMinutes ?? loc.predicted30Min ?? 999;
+      loc.overallWaitMinutes ?? loc.estimated30Min ?? 999;
 
     const candidates: NearbyAlternative[] = summaries
       .filter((other) => other.id !== loc.id && other.category === loc.category)
       .map((other) => {
-        const otherWait = other.overallWaitMinutes ?? other.predicted30Min;
+        const otherWait = other.overallWaitMinutes ?? other.estimated30Min;
         const timeSaved =
           otherWait !== null && currentEffectiveWait < 999
             ? currentEffectiveWait - otherWait
@@ -439,7 +527,7 @@ export function buildLocationSummaries(
           category: other.category,
           distanceKm: haversineKm(loc.lat, loc.lng, other.lat, other.lng),
           reportedWaitMinutes: other.overallWaitMinutes,
-          predicted30Min: other.predicted30Min,
+          estimated30Min: other.estimated30Min,
           crowdLevel: other.crowdLevel,
           confidenceLevel: other.confidenceLevel,
           timeSavedMinutes: timeSaved,
@@ -447,8 +535,8 @@ export function buildLocationSummaries(
       })
       .filter((alt) => (alt.timeSavedMinutes ?? 0) > 2 || alt.crowdLevel === 'short')
       .sort((a, b) => {
-        const scoreA = (a.reportedWaitMinutes ?? a.predicted30Min ?? 30) + a.distanceKm * 3;
-        const scoreB = (b.reportedWaitMinutes ?? b.predicted30Min ?? 30) + b.distanceKm * 3;
+        const scoreA = (a.reportedWaitMinutes ?? a.estimated30Min ?? 30) + a.distanceKm * 3;
+        const scoreB = (b.reportedWaitMinutes ?? b.estimated30Min ?? 30) + b.distanceKm * 3;
         return scoreA - scoreB;
       })
       .slice(0, 2);

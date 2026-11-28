@@ -2,10 +2,25 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import cors from 'cors';
 import express from 'express';
-import type { LanguageCode, QueueReport, VoiceInterpretRequest } from '../shared/types.js';
-import { db, getAllLocations, getRecentReports, seedDatabaseIfEmpty } from './db.js';
-import { buildLocationSummaries, evaluateNewReport } from './intelligence.js';
-import { interpretVoiceInput } from './nlu.js';
+import type {
+  CounterStatus,
+  LanguageCode,
+  QueueReport,
+  VoiceInterpretRequest,
+} from '../shared/types.js';
+import {
+  db,
+  getAllLocations,
+  getRecentReports,
+  seedDatabaseIfEmpty,
+  upsertStaffCounterUpdate,
+} from './db.js';
+import {
+  buildLocationSummaries,
+  computeCitizenTokenEstimate,
+  evaluateNewReport,
+} from './intelligence.js';
+import { interpretVoiceInput, loadChecklists } from './nlu.js';
 
 seedDatabaseIfEmpty();
 
@@ -13,10 +28,38 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
-const PORT = Number(process.env.PORT ?? 3001);
+const PORT = Number(process.env.PORT ?? 3000);
+const STAFF_PIN = process.env.STAFF_PIN ?? '1234';
+
+// Server-Sent Events (SSE) clients for real-time staff/citizen updates
+const sseClients = new Set<express.Response>();
+
+function broadcastEvent(event: string, data: unknown): void {
+  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const client of sseClients) {
+    try {
+      client.write(payload);
+    } catch {
+      sseClients.delete(client);
+    }
+  }
+}
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, timestamp: new Date().toISOString() });
+});
+
+app.get('/api/events', (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+  res.write(`event: connected\ndata: ${JSON.stringify({ ok: true })}\n\n`);
+
+  sseClients.add(res);
+  req.on('close', () => {
+    sseClients.delete(res);
+  });
 });
 
 app.get('/api/locations', (req, res) => {
@@ -48,6 +91,73 @@ app.get('/api/reports', (req, res) => {
   const limit = req.query.limit ? Math.min(100, Number(req.query.limit)) : 30;
   const reports = getRecentReports(limit);
   res.json({ reports });
+});
+
+app.get('/api/checklists', (_req, res) => {
+  res.json({ checklists: loadChecklists() });
+});
+
+app.get('/api/token-estimate', (req, res) => {
+  const locationId = typeof req.query.locationId === 'string' ? req.query.locationId : '';
+  const department = typeof req.query.department === 'string' ? req.query.department : undefined;
+  const myToken = Number(req.query.myToken);
+
+  if (!locationId || Number.isNaN(myToken) || myToken < 0) {
+    res.status(400).json({ error: 'Valid locationId and myToken are required.' });
+    return;
+  }
+
+  const estimate = computeCitizenTokenEstimate({ locationId, department, myToken });
+  if (!estimate) {
+    res.status(404).json({ error: 'Location not found.' });
+    return;
+  }
+
+  res.json({ estimate });
+});
+
+app.post('/api/staff/verify-pin', (req, res) => {
+  const { pin } = req.body as { pin?: string };
+  if (pin === STAFF_PIN) {
+    res.json({ ok: true });
+    return;
+  }
+  res.status(401).json({ ok: false, error: 'Invalid staff PIN' });
+});
+
+app.post('/api/staff/update', (req, res) => {
+  const {
+    locationId,
+    counterName = 'Counter 1',
+    department,
+    currentToken = null,
+    status = 'open',
+    statusNote = null,
+  } = req.body as {
+    locationId?: string;
+    counterName?: string;
+    department?: string;
+    currentToken?: number | null;
+    status?: CounterStatus;
+    statusNote?: string | null;
+  };
+
+  if (!locationId || !department) {
+    res.status(400).json({ error: 'locationId and department are required.' });
+    return;
+  }
+
+  const update = upsertStaffCounterUpdate({
+    locationId,
+    counterName,
+    department,
+    currentToken: typeof currentToken === 'number' ? currentToken : null,
+    status,
+    statusNote,
+  });
+
+  broadcastEvent('queue_update', { type: 'staff_update', update });
+  res.status(201).json({ update });
 });
 
 app.post('/api/reports', (req, res) => {
@@ -140,6 +250,7 @@ app.post('/api/reports', (req, res) => {
   };
 
   const updatedLocation = buildLocationSummaries().find((s) => s.id === locationId);
+  broadcastEvent('queue_update', { type: 'community_report', report });
 
   res.status(201).json({ report, updatedLocation });
 });
@@ -152,12 +263,25 @@ app.post('/api/voice/interpret', (req, res) => {
   }
 
   const response = interpretVoiceInput(payload);
+  if (response.staffUpdate) {
+    broadcastEvent('queue_update', { type: 'staff_update', update: response.staffUpdate });
+  } else if (response.submittedReport) {
+    broadcastEvent('queue_update', { type: 'community_report', report: response.submittedReport });
+  }
+
   res.json(response);
 });
 
 app.post('/api/demo/reset', (_req, res) => {
-  db.exec('DELETE FROM queue_reports; DELETE FROM historical_patterns; DELETE FROM locations;');
+  db.exec(`
+    DELETE FROM staff_token_history;
+    DELETE FROM staff_counters;
+    DELETE FROM queue_reports;
+    DELETE FROM historical_patterns;
+    DELETE FROM locations;
+  `);
   seedDatabaseIfEmpty();
+  broadcastEvent('queue_update', { type: 'demo_reset' });
   res.json({ ok: true });
 });
 
@@ -170,5 +294,5 @@ if (process.env.NODE_ENV === 'production') {
 }
 
 app.listen(PORT, () => {
-  console.log(`QueueLess API listening on http://localhost:${PORT}`);
+  console.log(`QueueLess server listening on http://localhost:${PORT}`);
 });

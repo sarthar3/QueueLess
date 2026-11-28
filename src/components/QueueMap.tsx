@@ -71,11 +71,13 @@ export function QueueMap({
       });
 
       const waitLabel =
-        loc.overallWaitMinutes !== null
-          ? `${loc.overallWaitMinutes} min wait (Reported)`
-          : 'No current report';
+        loc.nowServingToken !== null
+          ? `Now serving: Token #${loc.nowServingToken}`
+          : loc.overallWaitMinutes !== null
+            ? `${loc.overallWaitMinutes} min wait (Reported)`
+            : 'No current report';
       const predLabel =
-        loc.predicted30Min !== null ? `~${loc.predicted30Min} min in 30m (AI)` : '';
+        loc.estimated30Min !== null ? `~${loc.estimated30Min} min in 30m (Est.)` : '';
 
       marker.bindPopup(
         `<div style="min-width:170px">
