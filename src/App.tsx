@@ -1,590 +1,640 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  BellRing,
-  Building2,
-  Hospital,
-  Landmark,
-  Lock,
-  Play,
-  RefreshCw,
-  Search,
-  ShieldCheck,
-  Sparkles,
-  Ticket,
-  Unlock,
-  Utensils,
-} from 'lucide-react';
+import { Mic, MicOff, RefreshCw, RotateCcw, Send, Square, Volume2, VolumeX } from 'lucide-react';
 import type {
-  CitizenTokenEstimate,
-  LanguageCode,
-  LocationCategory,
-  LocationSummary,
-  QueueReport,
-  StaffCounterUpdate,
+  ChatTurn,
+  CrowdLevel,
+  LocationCrowdSummary,
+  VoiceInterpretResponse,
+  VoicePendingState,
 } from '../shared/types';
-import { CommunityFeed } from './components/CommunityFeed';
-import { LocationDetailPanel } from './components/LocationDetailPanel';
-import { QueueMap } from './components/QueueMap';
-import { VoiceAssistant } from './components/VoiceAssistant';
-import { LANGUAGES, UI_TEXT } from './i18n';
+import { computeFrameMetrics, encodeWav16k } from './audio';
+import { CrowdSummaryCard } from './components/CrowdSummaryCard';
+import { LocationDropdown } from './components/LocationDropdown';
 
-function CategoryIcon({ category }: { category: LocationCategory }) {
-  switch (category) {
-    case 'hospital':
-      return <Hospital className="h-4 w-4 text-rose-600" />;
-    case 'government':
-      return <Building2 className="h-4 w-4 text-indigo-600" />;
-    case 'bank':
-      return <Landmark className="h-4 w-4 text-amber-600" />;
-    case 'restaurant':
-      return <Utensils className="h-4 w-4 text-emerald-600" />;
-  }
+interface UiMessage extends ChatTurn {
+  id: string;
 }
 
+const SAMPLE_PROMPTS = [
+  'How is the crowd at Coimbatore RTO?',
+  'Coimbatore GH is very crowded, 40 minutes wait',
+  'The hospital is super packed, 35 mins wait',
+  'How is Tirupur Govt Hospital?',
+];
+
+const MIN_RECORDING_MS = 600;
+const SILENCE_AUTO_STOP_MS = 2000;
+const NO_SPEECH_TIMEOUT_MS = 4500;
+const SPEECH_PEAK_THRESHOLD = 0.025;
+const SPEECH_RMS_THRESHOLD = 0.008;
+
 export default function App() {
-  const [language, setLanguage] = useState<LanguageCode>('en');
-  const [sessionId] = useState(() => 'sess-' + Math.random().toString(36).slice(2, 10));
-  const [locations, setLocations] = useState<LocationSummary[]>([]);
-  const [reports, setReports] = useState<QueueReport[]>([]);
+  const [locations, setLocations] = useState<LocationCrowdSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>('coimbatore-rto');
-  const [matchedIds, setMatchedIds] = useState<string[]>([]);
-  const [categoryFilter, setCategoryFilter] = useState<'all' | LocationCategory>('all');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [lastUpdateBanner, setLastUpdateBanner] = useState<string | null>(null);
+  const [inputText, setInputText] = useState('');
+  const [messages, setMessages] = useState<UiMessage[]>([
+    {
+      id: 'welcome',
+      role: 'assistant',
+      text: 'No crowd reports yet. Ask about any of the 10 Coimbatore places or share a live crowd update.',
+    },
+  ]);
+  const [candidateLocations, setCandidateLocations] = useState<
+    Array<{ id: string; name: string }>
+  >([]);
+  const [pending, setPending] = useState<VoicePendingState | undefined>();
 
-  // Staff Mode state (Task 1)
-  const [staffMode, setStaffMode] = useState(false);
-  const [showPinPrompt, setShowPinPrompt] = useState(false);
-  const [pinInput, setPinInput] = useState('');
-  const [pinError, setPinError] = useState<string | null>(null);
+  const [micState, setMicState] = useState<'idle' | 'listening' | 'processing' | 'error'>('idle');
+  const [micError, setMicError] = useState<string | null>(null);
+  const [voiceOutputEnabled, setVoiceOutputEnabled] = useState(true);
+  const [isSpeaking, setIsSpeaking] = useState(false);
 
-  // Citizen Token "Notify me" state (Task 2)
-  const [watchedToken, setWatchedToken] = useState<CitizenTokenEstimate | null>(null);
-  const [notifyArmed, setNotifyArmed] = useState(false);
-  const [turnAlertText, setTurnAlertText] = useState<string | null>(null);
-  const alertFiredRef = useRef(false);
+  const streamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const gainRef = useRef<GainNode | null>(null);
+  const chunksRef = useRef<Float32Array[]>([]);
+  const sampleRateRef = useRef<number>(16000);
+  const recordStartRef = useRef<number>(0);
+  const hasSpokenRef = useRef<boolean>(false);
+  const lastSpeechAtRef = useRef<number>(0);
+  const peakLevelRef = useRef<number>(0);
+  const stoppingRef = useRef<boolean>(false);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
 
-  const t = UI_TEXT[language];
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, candidateLocations]);
 
-  const categoryOptions: Array<{ id: 'all' | LocationCategory; label: string }> = [
-    { id: 'all', label: t.allPlaces },
-    { id: 'hospital', label: t.hospitals },
-    { id: 'government', label: t.govtOffices },
-    { id: 'bank', label: t.banks },
-    { id: 'restaurant', label: t.restaurants },
-  ];
-
-  const fetchAllData = useCallback(async () => {
+  const fetchLocations = useCallback(async () => {
     try {
-      const [locRes, repRes] = await Promise.all([
-        fetch('/api/locations'),
-        fetch('/api/reports?limit=25'),
-      ]);
-      const locJson = (await locRes.json()) as { locations: LocationSummary[] };
-      const repJson = (await repRes.json()) as { reports: QueueReport[] };
-      setLocations(locJson.locations);
-      setReports(repJson.reports);
+      const res = await fetch('/api/locations');
+      if (!res.ok) return;
+      const data = (await res.json()) as { locations: LocationCrowdSummary[] };
+      setLocations(data.locations);
     } catch {
-      // Keep existing state if transient network hiccup occurs
+      // Keep existing locations if transient error occurs
     }
   }, []);
 
-  const triggerTurnAlert = useCallback(
-    (est: CitizenTokenEstimate) => {
-      if (alertFiredRef.current) return;
-      alertFiredRef.current = true;
-      const msg = t.notifyAlertSpoken(est.myToken, est.locationName, est.rangeText);
-      setTurnAlertText(msg);
+  useEffect(() => {
+    void fetchLocations();
+  }, [fetchLocations]);
 
+  const stopSpeaking = useCallback(() => {
+    setIsSpeaking(false);
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
-        if ('speechSynthesis' in window) {
-          const u = new SpeechSynthesisUtterance(msg);
-          u.lang = LANGUAGES.find((l) => l.code === language)?.speechLocale ?? 'en-IN';
-          window.speechSynthesis.speak(u);
-        }
-      } catch {
-        // ignore TTS error
-      }
-
-      try {
-        if ('Notification' in window && Notification.permission === 'granted') {
-          new Notification(t.notifyAlertTitle, { body: msg, icon: '/logo.png' });
-        }
-      } catch {
-        // ignore Notification error
-      }
-    },
-    [language, t]
-  );
-
-  // Re-evaluate watched token whenever SSE updates arrive
-  const refreshWatchedToken = useCallback(
-    async (currentWatched: CitizenTokenEstimate, armed: boolean) => {
-      try {
-        const params = new URLSearchParams({
-          locationId: currentWatched.locationId,
-          department: currentWatched.department,
-          myToken: String(currentWatched.myToken),
-        });
-        const res = await fetch(`/api/token-estimate?${params.toString()}`);
-        if (!res.ok) return;
-        const data = (await res.json()) as { estimate: CitizenTokenEstimate };
-        setWatchedToken(data.estimate);
-
-        if (
-          armed &&
-          (data.estimate.tokensAhead <= 5 || data.estimate.minMinutes <= 10)
-        ) {
-          triggerTurnAlert(data.estimate);
-        }
+        window.speechSynthesis.cancel();
       } catch {
         // ignore
       }
-    },
-    [triggerTurnAlert]
-  );
-
-  useEffect(() => {
-    void fetchAllData();
-  }, [fetchAllData]);
-
-  // Real-time SSE subscription (Task 1 & 2)
-  useEffect(() => {
-    const es = new EventSource('/api/events');
-    es.addEventListener('queue_update', () => {
-      void fetchAllData();
-      if (watchedToken && notifyArmed) {
-        void refreshWatchedToken(watchedToken, notifyArmed);
-      }
-    });
-    return () => es.close();
-  }, [fetchAllData, watchedToken, notifyArmed, refreshWatchedToken]);
-
-  const handleArmNotify = (est: CitizenTokenEstimate) => {
-    setWatchedToken(est);
-    setNotifyArmed(true);
-    alertFiredRef.current = false;
-    setTurnAlertText(null);
-    if ('Notification' in window && Notification.permission === 'default') {
-      void Notification.requestPermission();
-    }
-    if (est.tokensAhead <= 5 || est.minMinutes <= 10) {
-      triggerTurnAlert(est);
-    }
-  };
-
-  const handleReportSubmitted = useCallback(
-    (report: QueueReport) => {
-      setSelectedId(report.locationId);
-      setLastUpdateBanner(
-        `Report saved: ${report.locationName ?? report.locationId} (${report.department}).`
-      );
-      void fetchAllData();
-    },
-    [fetchAllData]
-  );
-
-  const handleStaffUpdated = useCallback(
-    (update: StaffCounterUpdate) => {
-      setSelectedId(update.locationId);
-      setLastUpdateBanner(
-        `${update.locationName ?? update.locationId} · ${update.counterName}: Token #${update.currentToken ?? '-'} (${update.status})`
-      );
-      void fetchAllData();
-    },
-    [fetchAllData]
-  );
-
-  const handleMatchedLocations = useCallback((matched: LocationSummary[]) => {
-    setMatchedIds(matched.map((m) => m.id));
-    if (matched.length > 0) {
-      setSelectedId(matched[0].id);
     }
   }, []);
 
-  const handleVerifyPin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setPinError(null);
-    try {
-      const res = await fetch('/api/staff/verify-pin', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin: pinInput }),
-      });
-      if (res.ok) {
-        setStaffMode(true);
-        setShowPinPrompt(false);
-        setPinInput('');
-      } else {
-        setPinError(t.invalidPin);
+  const speak = useCallback(
+    (text: string, force = false) => {
+      if (!force && !voiceOutputEnabled) return;
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+      try {
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = 'en-IN';
+        utterance.rate = 0.96;
+        utterance.onstart = () => setIsSpeaking(true);
+        utterance.onend = () => setIsSpeaking(false);
+        utterance.onerror = () => setIsSpeaking(false);
+        setIsSpeaking(true);
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        setIsSpeaking(false);
       }
+    },
+    [voiceOutputEnabled]
+  );
+
+  const sendToChatbot = useCallback(
+    async (rawText: string) => {
+      const trimmed = rawText.trim();
+      if (!trimmed) return;
+
+      const userTurn: UiMessage = {
+        id: `u-${Date.now()}`,
+        role: 'user',
+        text: trimmed,
+      };
+      const historySnapshot: ChatTurn[] = messages.slice(-6).map((m) => ({
+        role: m.role,
+        text: m.text,
+      }));
+
+      setMessages((prev) => [...prev, userTurn]);
+      setMicState('processing');
+      setInputText('');
+      setMicError(null);
+
+      try {
+        const res = await fetch('/api/voice/interpret', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: trimmed,
+            pending,
+            history: historySnapshot,
+          }),
+        });
+        if (!res.ok) throw new Error('Server error');
+
+        const data = (await res.json()) as VoiceInterpretResponse;
+        setPending(data.pending);
+        setCandidateLocations(data.candidateLocations ?? []);
+
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `a-${Date.now()}`,
+            role: 'assistant',
+            text: data.replyText,
+          },
+        ]);
+
+        if (data.matchedLocationId) {
+          setSelectedId(data.matchedLocationId);
+        }
+        if (data.summary) {
+          setLocations((prev) =>
+            prev.map((loc) =>
+              loc.locationId === data.summary!.locationId ? data.summary! : loc
+            )
+          );
+        }
+
+        speak(data.speakText);
+        setMicState('idle');
+      } catch {
+        setMicState('error');
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `err-${Date.now()}`,
+            role: 'assistant',
+            text: 'Could not reach the QueueLess server. Please try again.',
+          },
+        ]);
+      }
+    },
+    [messages, pending, speak]
+  );
+
+  const cleanupAudioResources = useCallback(() => {
+    if (processorRef.current) {
+      processorRef.current.onaudioprocess = null;
+      try {
+        processorRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      processorRef.current = null;
+    }
+    if (gainRef.current) {
+      try {
+        gainRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      gainRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      void audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+    }
+    if (streamRef.current) {
+      for (const track of streamRef.current.getTracks()) {
+        track.stop();
+      }
+      streamRef.current = null;
+    }
+    chunksRef.current = [];
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cleanupAudioResources();
+      stopSpeaking();
+    };
+  }, [cleanupAudioResources, stopSpeaking]);
+
+  const finishRecordingAndTranscribe = useCallback(async () => {
+    if (stoppingRef.current) return;
+    stoppingRef.current = true;
+
+    const durationMs = Date.now() - recordStartRef.current;
+    const peak = peakLevelRef.current;
+    const hasSpoken = hasSpokenRef.current;
+    const capturedChunks = chunksRef.current;
+    const sampleRate = sampleRateRef.current;
+
+    cleanupAudioResources();
+
+    if (durationMs < MIN_RECORDING_MS) {
+      setMicState('idle');
+      setMicError('Tap was too short. Tap to speak and say your message.');
+      return;
+    }
+
+    if (!hasSpoken || peak < SPEECH_PEAK_THRESHOLD || capturedChunks.length === 0) {
+      setMicState('idle');
+      setMicError('No speech detected. Please speak clearly into the microphone.');
+      return;
+    }
+
+    const wavBytes = encodeWav16k(capturedChunks, sampleRate);
+    const wavBlob = new Blob([wavBytes], { type: 'audio/wav' });
+
+    setMicState('processing');
+    try {
+      const res = await fetch('/api/voice/transcribe', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'x-audio-mime': 'audio/wav',
+        },
+        body: wavBlob,
+      });
+
+      if (!res.ok) {
+        let reason = 'Voice transcription failed.';
+        try {
+          const errBody = (await res.json()) as { error?: string };
+          if (errBody.error) reason = errBody.error;
+        } catch {
+          // ignore
+        }
+        throw new Error(reason);
+      }
+
+      const data = (await res.json()) as { text: string; filteredSilence: boolean };
+      if (data.filteredSilence || !data.text.trim()) {
+        setMicState('idle');
+        setMicError('Could not hear clear speech. Please try again.');
+        return;
+      }
+
+      await sendToChatbot(data.text);
+    } catch (err) {
+      setMicState('error');
+      const msg = err instanceof Error ? err.message : 'Voice transcription failed.';
+      setMicError(`${msg} Please try again or type below.`);
+    }
+  }, [cleanupAudioResources, sendToChatbot]);
+
+  const toggleMic = async () => {
+    if (micState === 'listening') {
+      void finishRecordingAndTranscribe();
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setMicState('error');
+      setMicError(
+        'Microphone recording is unavailable here (requires localhost or HTTPS). You can type below.'
+      );
+      return;
+    }
+
+    stopSpeaking();
+    cleanupAudioResources();
+    stoppingRef.current = false;
+
+    try {
+      setMicError(null);
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx();
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
+
+      audioCtxRef.current = ctx;
+      sampleRateRef.current = ctx.sampleRate || 48000;
+      chunksRef.current = [];
+      hasSpokenRef.current = false;
+      peakLevelRef.current = 0;
+      const now = Date.now();
+      recordStartRef.current = now;
+      lastSpeechAtRef.current = now;
+
+      const source = ctx.createMediaStreamSource(stream);
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      const mutedGain = ctx.createGain();
+      mutedGain.gain.value = 0;
+
+      processor.onaudioprocess = (event) => {
+        if (stoppingRef.current) return;
+        const input = event.inputBuffer.getChannelData(0);
+        chunksRef.current.push(new Float32Array(input));
+
+        const { peak, rms } = computeFrameMetrics(input);
+        if (peak > peakLevelRef.current) peakLevelRef.current = peak;
+
+        const tickNow = Date.now();
+        if (peak >= SPEECH_PEAK_THRESHOLD || rms >= SPEECH_RMS_THRESHOLD) {
+          hasSpokenRef.current = true;
+          lastSpeechAtRef.current = tickNow;
+        } else if (
+          hasSpokenRef.current &&
+          tickNow - lastSpeechAtRef.current >= SILENCE_AUTO_STOP_MS
+        ) {
+          void finishRecordingAndTranscribe();
+        } else if (
+          !hasSpokenRef.current &&
+          tickNow - recordStartRef.current >= NO_SPEECH_TIMEOUT_MS
+        ) {
+          void finishRecordingAndTranscribe();
+        }
+      };
+
+      source.connect(processor);
+      processor.connect(mutedGain);
+      mutedGain.connect(ctx.destination);
+
+      processorRef.current = processor;
+      gainRef.current = mutedGain;
+      setMicState('listening');
     } catch {
-      setPinError(t.serverError);
+      cleanupAudioResources();
+      setMicState('error');
+      setMicError('Microphone access is blocked. Allow permission or type below.');
     }
   };
 
-  const handleResetDemo = async () => {
-    await fetch('/api/demo/reset', { method: 'POST' });
-    setWatchedToken(null);
-    setNotifyArmed(false);
-    setTurnAlertText(null);
-    alertFiredRef.current = false;
-    setLastUpdateBanner('Demo dataset restored.');
-    setMatchedIds([]);
-    await fetchAllData();
-  };
-
-  // Scripted 1-click Live Demo Scenario (Task 6)
-  const handleRunDemoScenario = async () => {
-    setSelectedId('coimbatore-rto');
-    setTurnAlertText(null);
-    alertFiredRef.current = false;
-
-    // 1. Citizen watches Token 48 at Coimbatore RTO (currently 42 -> 6 ahead, ~22-32m)
-    const initialRes = await fetch(
-      '/api/token-estimate?locationId=coimbatore-rto&department=License+Renewal&myToken=48'
-    );
-    const initialData = (await initialRes.json()) as { estimate: CitizenTokenEstimate };
-    setWatchedToken(initialData.estimate);
-    setNotifyArmed(true);
-    setLastUpdateBanner(
-      `Demo Step 1: Citizen Token #48 armed (${initialData.estimate.tokensAhead} ahead, ~${initialData.estimate.rangeText}). Staff updating...`
-    );
-
-    // 2. Staff updates Counter 3 to Token 46 -> drops to 2 tokens ahead -> Alert fires!
-    setTimeout(async () => {
-      await fetch('/api/staff/update', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          locationId: 'coimbatore-rto',
-          counterName: 'Counter 3',
-          department: 'License Renewal',
-          currentToken: 46,
-          status: 'open',
-        }),
-      });
-      setLastUpdateBanner(
-        'Demo Step 2: Staff updated Counter 3 to Token #46 → Citizen estimate dropped & alert fired!'
-      );
-    }, 1200);
-  };
-
-  const filteredLocations = useMemo(() => {
-    return locations.filter((loc) => {
-      if (categoryFilter !== 'all' && loc.category !== categoryFilter) return false;
-      if (searchQuery.trim()) {
-        const q = searchQuery.trim().toLowerCase();
-        return (
-          loc.name.toLowerCase().includes(q) ||
-          loc.address.toLowerCase().includes(q) ||
-          loc.aliases.some((a) => a.toLowerCase().includes(q))
-        );
-      }
-      return true;
+  const handleManualReport = async (params: {
+    locationId: string;
+    crowdLevel: CrowdLevel;
+    waitMinutes: number;
+    note: string;
+  }) => {
+    const res = await fetch('/api/reports', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
     });
-  }, [locations, categoryFilter, searchQuery]);
+    if (!res.ok) throw new Error('Submit failed');
+    const data = (await res.json()) as { summary: LocationCrowdSummary };
+    setLocations((prev) =>
+      prev.map((loc) => (loc.locationId === data.summary.locationId ? data.summary : loc))
+    );
+    setCandidateLocations([]);
+    setPending(undefined);
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `m-${Date.now()}`,
+        role: 'assistant',
+        text: `Updated crowd summary for ${data.summary.locationName}.`,
+      },
+    ]);
+  };
 
-  const selectedLocation = useMemo(
-    () => locations.find((l) => l.id === selectedId) ?? null,
+  const handleClearData = async () => {
+    stopSpeaking();
+    const res = await fetch('/api/demo/reset', { method: 'POST' });
+    if (!res.ok) return;
+    const data = (await res.json()) as { locations: LocationCrowdSummary[] };
+    setLocations(data.locations);
+    setPending(undefined);
+    setCandidateLocations([]);
+    setMessages([
+      {
+        id: `reset-${Date.now()}`,
+        role: 'assistant',
+        text: 'All crowd data cleared. Ready for fresh user reports.',
+      },
+    ]);
+  };
+
+  const clearChat = () => {
+    setPending(undefined);
+    setCandidateLocations([]);
+    setMessages([
+      {
+        id: `clr-${Date.now()}`,
+        role: 'assistant',
+        text: 'Started a fresh chat. Which Coimbatore location are you checking or reporting?',
+      },
+    ]);
+  };
+
+  const selectedSummary = useMemo(
+    () => locations.find((l) => l.locationId === selectedId) ?? locations[0] ?? null,
     [locations, selectedId]
   );
 
   return (
     <div className="min-h-screen bg-[#F2EFEA] text-[#2E3440]">
-      {/* Top Navbar */}
-      <header className="sticky top-0 z-20 border-b border-[#A9A39A]/40 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2.5 px-3 sm:px-4 py-2.5">
+      {/* Simple Top Bar */}
+      <header className="border-b border-[#A9A39A]/40 bg-white">
+        <div className="mx-auto flex max-w-4xl items-center justify-between gap-3 px-4 py-3">
           <div className="flex items-center gap-2.5">
-            <img
-              src="/logo.png"
-              alt="QueueLess logo"
-              className="h-9 w-9 sm:h-10 sm:w-10 object-contain"
-            />
+            <img src="/logo.png" alt="QueueLess" className="h-8 w-8 object-contain" />
             <div>
-              <h1 className="text-base sm:text-lg font-extrabold tracking-tight text-[#2E3440]">
+              <h1 className="text-lg font-extrabold tracking-tight text-[#2E3440]">
                 QueueLess
               </h1>
-              <p className="text-[11px] sm:text-xs font-medium text-[#5B626E]">
-                {t.tagline}
+              <p className="text-xs text-[#5B626E]">
+                Don&apos;t wait in line. Know the line.
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Language Selector */}
-            <div
-              role="group"
-              aria-label="Preferred language"
-              className="flex items-center rounded-xl border border-[#A9A39A]/50 bg-[#F2EFEA] p-0.5"
-            >
-              {LANGUAGES.map((lang) => (
-                <button
-                  key={lang.code}
-                  type="button"
-                  onClick={() => setLanguage(lang.code)}
-                  className={`rounded-lg px-2 sm:px-2.5 py-1 text-xs font-semibold transition ${
-                    language === lang.code
-                      ? 'bg-white text-[#B9572F] shadow-xs'
-                      : 'text-[#2E3440]/75 hover:text-[#2E3440]'
-                  }`}
-                >
-                  {lang.nativeLabel}
-                </button>
-              ))}
-            </div>
-
-            {/* Staff Mode Toggle (Task 1) */}
-            {staffMode ? (
+          <div className="flex items-center gap-2">
+            {isSpeaking && (
               <button
                 type="button"
-                onClick={() => setStaffMode(false)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#2E3440] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1f242d] transition"
+                onClick={stopSpeaking}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-600 hover:text-white transition"
               >
-                <Unlock className="h-3.5 w-3.5" />
-                {t.staffLock}
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setShowPinPrompt((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#2E3440]/30 bg-white px-3 py-1.5 text-xs font-semibold text-[#2E3440] hover:bg-[#F2EFEA] transition"
-              >
-                <Lock className="h-3.5 w-3.5 text-[#B9572F]" />
-                {t.staffMode}
+                <Square className="h-3 w-3 fill-current" />
+                Stop Reading
               </button>
             )}
 
             <button
               type="button"
-              onClick={() => void handleRunDemoScenario()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#B9572F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#9e4724] transition"
+              onClick={() => {
+                if (voiceOutputEnabled) stopSpeaking();
+                setVoiceOutputEnabled((v) => !v);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#A9A39A]/50 bg-[#F2EFEA]/70 px-3 py-1.5 text-xs font-semibold text-[#2E3440] hover:bg-[#F2EFEA] transition"
             >
-              <Play className="h-3.5 w-3.5" />
-              {t.runDemoScenario}
+              {voiceOutputEnabled ? (
+                <Volume2 className="h-3.5 w-3.5 text-[#B9572F]" />
+              ) : (
+                <VolumeX className="h-3.5 w-3.5 text-[#5B626E]" />
+              )}
+              {voiceOutputEnabled ? 'Voice On' : 'Voice Muted'}
             </button>
 
             <button
               type="button"
-              onClick={() => void handleResetDemo()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#A9A39A]/60 bg-white px-3 py-1.5 text-xs font-semibold text-[#2E3440] hover:bg-[#F2EFEA] transition"
+              onClick={() => void handleClearData()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#A9A39A]/50 bg-white px-3 py-1.5 text-xs font-semibold text-[#2E3440] hover:bg-[#F2EFEA] transition"
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              {t.resetDemo}
+              Clear All Data
             </button>
           </div>
         </div>
-
-        {/* Staff PIN Bar */}
-        {showPinPrompt && !staffMode && (
-          <form
-            onSubmit={handleVerifyPin}
-            className="border-t border-[#A9A39A]/30 bg-[#F2EFEA] px-4 py-2 flex flex-wrap items-center justify-end gap-2 text-xs"
-          >
-            <input
-              type="password"
-              value={pinInput}
-              onChange={(e) => setPinInput(e.target.value)}
-              placeholder={t.enterPin}
-              className="rounded-lg border border-[#A9A39A]/60 bg-white px-3 py-1.5 text-xs text-[#2E3440]"
-            />
-            <button
-              type="submit"
-              className="rounded-lg bg-[#B9572F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#9e4724]"
-            >
-              {t.unlock}
-            </button>
-            {pinError && <span className="text-rose-700 font-semibold">{pinError}</span>}
-          </form>
-        )}
       </header>
 
-      <main className="mx-auto max-w-7xl px-3 sm:px-4 py-4 sm:py-5 space-y-4">
-        {/* Turn Approaching Spoken & Visual Alert (Task 2) */}
-        {turnAlertText && (
-          <div className="flex items-center justify-between gap-3 rounded-xl border-2 border-emerald-600 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-950 shadow-sm">
-            <div className="flex items-center gap-2.5">
-              <BellRing className="h-5 w-5 text-emerald-700 shrink-0 animate-bounce" />
-              <div>
-                <div className="text-xs font-bold uppercase tracking-wider text-emerald-700">
-                  {t.notifyAlertTitle}
-                </div>
-                <div>{turnAlertText}</div>
-              </div>
-            </div>
+      <main className="mx-auto max-w-4xl px-4 py-6 space-y-5">
+        {/* Voice & Multi-Turn Chatbot */}
+        <section className="rounded-2xl border border-[#A9A39A]/45 bg-white p-5 shadow-sm space-y-4">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#5B626E]">
+              Voice &amp; Chat Assistant
+            </span>
             <button
               type="button"
-              onClick={() => setTurnAlertText(null)}
-              className="rounded-lg bg-emerald-700 px-3 py-1 text-xs font-semibold text-white"
+              onClick={clearChat}
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#5B626E] hover:text-[#B9572F] transition"
             >
-              OK
+              <RotateCcw className="h-3.5 w-3.5" />
+              New Chat
             </button>
           </div>
-        )}
 
-        {lastUpdateBanner && (
-          <div className="flex items-center justify-end">
-            <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#B9572F] px-3 py-1.5 text-xs font-semibold text-white">
-              <Sparkles className="h-3.5 w-3.5" />
-              {lastUpdateBanner}
-            </span>
-          </div>
-        )}
-
-        {/* Main 2-Column Workspace */}
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-          {/* Left Column: Voice Assistant (Primary) + Places Explorer */}
-          <div className="space-y-5 lg:col-span-5">
-            <VoiceAssistant
-              language={language}
-              sessionId={sessionId}
-              staffMode={staffMode}
-              watchedToken={watchedToken}
-              notifyArmed={notifyArmed}
-              onArmNotify={handleArmNotify}
-              onReportSubmitted={handleReportSubmitted}
-              onStaffUpdated={handleStaffUpdated}
-              onMatchedLocations={handleMatchedLocations}
-            />
-
-            {/* Nearby Places Explorer */}
-            <section className="rounded-2xl border border-[#A9A39A]/45 bg-white p-4 shadow-sm space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-bold text-[#2E3440]">{t.nearbyPlaces}</h2>
-                <span className="text-[11px] text-[#5B626E]">
-                  {filteredLocations.length} places
-                </span>
+          {/* Conversation Thread */}
+          <div className="max-h-56 overflow-y-auto space-y-2.5 rounded-xl bg-[#F2EFEA]/55 p-3.5">
+            {messages.map((m) => (
+              <div
+                key={m.id}
+                className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
+              >
+                <div
+                  className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-xs sm:text-sm leading-relaxed ${
+                    m.role === 'user'
+                      ? 'bg-[#B9572F] text-white rounded-br-sm'
+                      : 'bg-white border border-[#A9A39A]/35 text-[#2E3440] rounded-bl-sm'
+                  }`}
+                >
+                  {m.text}
+                </div>
               </div>
+            ))}
 
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[#A9A39A]" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={t.searchPlaceholder}
-                  className="w-full rounded-xl border border-[#A9A39A]/50 bg-[#F2EFEA]/60 pl-9 pr-3 py-2 text-xs text-[#2E3440] focus:border-[#B9572F] focus:bg-white focus:outline-none"
-                />
-              </div>
-
-              <div className="flex flex-wrap gap-1.5">
-                {categoryOptions.map((cat) => (
+            {candidateLocations.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {candidateLocations.map((cand) => (
                   <button
-                    key={cat.id}
+                    key={cand.id}
                     type="button"
-                    onClick={() => setCategoryFilter(cat.id)}
-                    className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${
-                      categoryFilter === cat.id
-                        ? 'bg-[#2E3440] text-white'
-                        : 'bg-[#F2EFEA] text-[#2E3440]/80 hover:bg-[#A9A39A]/25'
-                    }`}
+                    onClick={() => void sendToChatbot(cand.name)}
+                    className="rounded-lg border border-[#B9572F] bg-white px-2.5 py-1 text-xs font-semibold text-[#B9572F] hover:bg-[#B9572F] hover:text-white transition"
                   >
-                    {cat.label}
+                    {cand.name}
                   </button>
                 ))}
               </div>
-
-              <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
-                {filteredLocations.map((loc) => {
-                  const isSelected = loc.id === selectedId;
-                  const isMatched = matchedIds.includes(loc.id);
-                  return (
-                    <button
-                      key={loc.id}
-                      type="button"
-                      onClick={() => setSelectedId(loc.id)}
-                      className={`w-full rounded-xl border p-3 text-left transition ${
-                        isSelected
-                          ? 'border-[#B9572F] bg-[#B9572F]/8 ring-1 ring-[#B9572F]'
-                          : isMatched
-                            ? 'border-[#B9572F]/50 bg-[#B9572F]/5'
-                            : 'border-[#A9A39A]/40 bg-white hover:border-[#A9A39A]'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-start gap-2">
-                          <div className="mt-0.5">
-                            <CategoryIcon category={loc.category} />
-                          </div>
-                          <div>
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="text-sm font-bold text-[#2E3440]">
-                                {loc.name}
-                              </span>
-                              {loc.dataSource === 'staff' && (
-                                <ShieldCheck
-                                  className="h-3.5 w-3.5 text-emerald-700"
-                                  aria-label={t.verifiedByStaff}
-                                />
-                              )}
-                            </div>
-                            <div className="text-[11px] text-[#5B626E] mt-0.5">
-                              {loc.nowServingToken !== null ? (
-                                <span className="inline-flex items-center gap-1 font-semibold text-emerald-800">
-                                  <Ticket className="h-3 w-3" />
-                                  {t.nowServing} #{loc.nowServingToken} · {loc.staffStatus}
-                                </span>
-                              ) : loc.freshestMinutesAgo !== null ? (
-                                `Updated ${loc.freshestMinutesAgo}m ago`
-                              ) : (
-                                'Historical estimate'
-                              )}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="text-right shrink-0">
-                          <div
-                            className={`text-sm font-extrabold ${
-                              loc.crowdLevel === 'short'
-                                ? 'text-emerald-700'
-                                : loc.crowdLevel === 'moderate'
-                                  ? 'text-amber-700'
-                                  : loc.crowdLevel === 'heavy'
-                                    ? 'text-rose-700'
-                                    : 'text-slate-500'
-                            }`}
-                          >
-                            {loc.overallWaitMinutes !== null
-                              ? `${loc.overallWaitMinutes}m`
-                              : loc.estimated30Min !== null
-                                ? `~${loc.estimated30Min}m`
-                                : 'Est.'}
-                          </div>
-                          <div className="text-[10px] font-semibold text-[#B9572F]">
-                            {loc.estimated30Min !== null
-                              ? `+30m: ~${loc.estimated30Min}m`
-                              : 'Low conf.'}
-                          </div>
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
+            )}
+            <div ref={chatEndRef} />
           </div>
 
-          {/* Right Column: Interactive Map + Selected Location Intelligence + Community Feed */}
-          <div className="space-y-5 lg:col-span-7">
-            <QueueMap
-              locations={locations}
-              selectedId={selectedId}
-              matchedIds={matchedIds}
-              onSelect={setSelectedId}
-            />
+          {/* Mic Button + Text Input */}
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+            <button
+              type="button"
+              onClick={() => void toggleMic()}
+              disabled={micState === 'processing'}
+              className={`inline-flex items-center justify-center gap-2.5 rounded-xl px-5 py-3.5 text-sm font-bold text-white shadow-xs transition shrink-0 ${
+                micState === 'listening'
+                  ? 'bg-rose-600 animate-pulse'
+                  : micState === 'processing'
+                    ? 'bg-[#2E3440] opacity-75'
+                    : 'bg-[#B9572F] hover:bg-[#9e4724]'
+              }`}
+            >
+              {micState === 'listening' ? (
+                <MicOff className="h-4 w-4" />
+              ) : (
+                <Mic className="h-4 w-4" />
+              )}
+              {micState === 'listening'
+                ? 'Listening...'
+                : micState === 'processing'
+                  ? 'Thinking...'
+                  : 'Tap to Speak'}
+            </button>
 
-            <LocationDetailPanel
-              location={selectedLocation}
-              language={language}
-              sessionId={sessionId}
-              onReportSubmitted={handleReportSubmitted}
-              onSelectLocation={setSelectedId}
-            />
-
-            <CommunityFeed reports={reports} title={t.recentReports} />
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void sendToChatbot(inputText);
+              }}
+              className="flex flex-1 items-center gap-2"
+            >
+              <input
+                type="text"
+                value={inputText}
+                onChange={(e) => setInputText(e.target.value)}
+                placeholder='Ask "How is the crowd at Coimbatore RTO?" or report a crowd...'
+                className="flex-1 rounded-xl border border-[#A9A39A]/60 bg-[#F2EFEA]/60 px-3.5 py-3 text-sm text-[#2E3440] placeholder:text-[#5B626E] focus:border-[#B9572F] focus:bg-white focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={micState === 'processing' || !inputText.trim()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#2E3440] px-4 py-3 text-sm font-semibold text-white hover:bg-[#1f242d] disabled:opacity-40 transition"
+              >
+                <Send className="h-4 w-4" />
+                Send
+              </button>
+            </form>
           </div>
-        </div>
+
+          {micError && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900">
+              {micError}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-medium text-[#5B626E] mr-1">Try:</span>
+            {SAMPLE_PROMPTS.map((sample) => (
+              <button
+                key={sample}
+                type="button"
+                onClick={() => void sendToChatbot(sample)}
+                className="rounded-full border border-[#A9A39A]/50 bg-[#F2EFEA]/70 px-3 py-1 text-xs font-medium text-[#2E3440] hover:border-[#B9572F] hover:text-[#B9572F] transition"
+              >
+                {sample}
+              </button>
+            ))}
+          </div>
+        </section>
+
+        {/* Searchable Dropdown for the 10 Coimbatore Locations */}
+        <LocationDropdown
+          locations={locations}
+          selectedId={selectedSummary?.locationId ?? null}
+          onSelect={(id) => {
+            setSelectedId(id);
+            setPending(undefined);
+            setCandidateLocations([]);
+          }}
+        />
+
+        {/* Spacious Results Area */}
+        <CrowdSummaryCard
+          summary={selectedSummary}
+          isSpeaking={isSpeaking}
+          onReadAloud={(text) => speak(text, true)}
+          onStopReading={stopSpeaking}
+          onSubmitReport={handleManualReport}
+        />
       </main>
     </div>
   );
