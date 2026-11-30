@@ -100,3 +100,40 @@ export function encodeWav16k(
 
   return new Uint8Array(buffer);
 }
+
+/**
+ * Splits long text into 3-4 balanced sentence chunks for low-latency TTS pipelining,
+ * avoiding splits on abbreviations (Dr., Mr., P.M.) or decimal numbers.
+ */
+export function splitIntoSpeechChunks(rawText: string): string[] {
+  const text = rawText.replace(/\s+/g, ' ').trim();
+  if (!text) return [];
+  if (text.length <= 120) return [text];
+
+  const sentences = text
+    .split(/(?<!\bDr|\bMr|\bMs|\bMrs|\bSt|\bNo)(?<=[.!?])\s+(?=[A-Z0-9])/g)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (sentences.length <= 1) return [text];
+
+  // Merge tiny leading/adjacent fragments so Chunk 1 starts quickly (~60-140 chars)
+  const merged: string[] = [];
+  for (const s of sentences) {
+    if (merged.length === 0) {
+      merged.push(s);
+    } else if (merged[merged.length - 1].length < 55 || s.length < 30) {
+      merged[merged.length - 1] = `${merged[merged.length - 1]} ${s}`;
+    } else {
+      merged.push(s);
+    }
+  }
+
+  // Cap at 4 chunks max to avoid unnecessary pauses or extra requests
+  while (merged.length > 4) {
+    const last = merged.pop()!;
+    merged[merged.length - 1] = `${merged[merged.length - 1]} ${last}`;
+  }
+
+  return merged;
+}

@@ -9,7 +9,7 @@ const { addCrowdReport, clearAllCrowdData, getAllLocations, seedDatabaseIfEmpty 
 const { buildLocationSummary } = await import('../server/intelligence.js');
 const { extractCrowdLevel, extractWaitMinutes, interpretEnglishVoice, matchLocation } =
   await import('../server/nlu.js');
-const { encodeWav16k } = await import('../src/audio.js');
+const { encodeWav16k, splitIntoSpeechChunks } = await import('../src/audio.js');
 
 seedDatabaseIfEmpty();
 clearAllCrowdData();
@@ -181,4 +181,13 @@ test('12. WAV encoder produces valid 16kHz mono PCM RIFF header', () => {
   assert.equal(wave, 'WAVE');
   assert.equal(view.getUint32(24, true), 16000);
   assert.equal(wav.byteLength, 44 + 16000 * 2);
+});
+
+test('13. Speech chunker splits long summaries cleanly into <=4 chunks without breaking Dr. or decimals', () => {
+  const longSummary =
+    'Coimbatore Central RTO. 2 reports in the past one hour. Last reported at 11:05 AM. Present crowd status at this hour: Users mention the place is moderately crowded at this hour, with a likely waiting time of around 25 min. Historical crowd data for this hour: Moderate crowd is expected at 1.5 hours wait on Dr. Nanjappa Road. General crowd trends: Peak is around 6 PM.';
+  const chunks = splitIntoSpeechChunks(longSummary);
+  assert.ok(chunks.length >= 2 && chunks.length <= 4);
+  assert.equal(chunks.join(' '), longSummary);
+  assert.ok(chunks.some((c) => c.includes('1.5 hours') && c.includes('Dr. Nanjappa')));
 });

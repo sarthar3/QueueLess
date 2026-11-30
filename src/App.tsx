@@ -7,7 +7,7 @@ import type {
   VoiceInterpretResponse,
   VoicePendingState,
 } from '../shared/types';
-import { computeFrameMetrics, encodeWav16k } from './audio';
+import { computeFrameMetrics, encodeWav16k, splitIntoSpeechChunks } from './audio';
 import { CrowdSummaryCard } from './components/CrowdSummaryCard';
 import { LocationDropdown } from './components/LocationDropdown';
 
@@ -46,7 +46,7 @@ export default function App() {
 
   const [micState, setMicState] = useState<'idle' | 'listening' | 'processing' | 'error'>('idle');
   const [micError, setMicError] = useState<string | null>(null);
-  const [groqConfigured, setGroqConfigured] = useState<boolean>(true);
+  const [voiceInputConfigured, setVoiceInputConfigured] = useState<boolean>(true);
   const [voiceOutputEnabled, setVoiceOutputEnabled] = useState(true);
   const [isSpeaking, setIsSpeaking] = useState(false);
 
@@ -61,6 +61,9 @@ export default function App() {
   const lastSpeechAtRef = useRef<number>(0);
   const peakLevelRef = useRef<number>(0);
   const stoppingRef = useRef<boolean>(false);
+  const activeAudioRef = useRef<HTMLAudioElement | null>(null);
+  const speechRunIdRef = useRef<number>(0);
+  const speechAbortRef = useRef<AbortController | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -82,16 +85,27 @@ export default function App() {
     void fetchLocations();
     fetch('/api/health')
       .then((r) => (r.ok ? r.json() : null))
-      .then((data: { groqConfigured?: boolean } | null) => {
-        if (data && typeof data.groqConfigured === 'boolean') {
-          setGroqConfigured(data.groqConfigured);
+      .then((data: { voiceInputConfigured?: boolean } | null) => {
+        if (data && typeof data.voiceInputConfigured === 'boolean') {
+          setVoiceInputConfigured(data.voiceInputConfigured);
         }
       })
       .catch(() => {});
   }, [fetchLocations]);
 
   const stopSpeaking = useCallback(() => {
+    speechRunIdRef.current += 1;
+    if (speechAbortRef.current) {
+      speechAbortRef.current.abort();
+      speechAbortRef.current = null;
+    }
     setIsSpeaking(false);
+    if (activeAudioRef.current) {
+      activeAudioRef.current.onended = null;
+      activeAudioRef.current.onerror = null;
+      activeAudioRef.current.pause();
+      activeAudioRef.current.currentTime = 0;
+    }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.cancel();
@@ -101,25 +115,108 @@ export default function App() {
     }
   }, []);
 
+  const speakBrowserFallback = useCallback((text: string) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    try {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = 'en-IN';
+      utterance.rate = 0.96;
+      utterance.onstart = () => setIsSpeaking(true);
+      utterance.onend = () => setIsSpeaking(false);
+      utterance.onerror = () => setIsSpeaking(false);
+      setIsSpeaking(true);
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      setIsSpeaking(false);
+    }
+  }, []);
+
+  const fetchTtsBlob = useCallback(async (chunk: string, signal: AbortSignal): Promise<Blob | null> => {
+    try {
+      const res = await fetch('/api/voice/speak', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: chunk }),
+        signal,
+      });
+      if (!res.ok) return null;
+      return await res.blob();
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const playAudioBlob = useCallback((blob: Blob, runId: number): Promise<boolean> => {
+    return new Promise((resolve) => {
+      if (speechRunIdRef.current !== runId) {
+        resolve(false);
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const audio = activeAudioRef.current ?? new Audio();
+      activeAudioRef.current = audio;
+
+      const finish = (ok: boolean) => {
+        audio.onended = null;
+        audio.onerror = null;
+        URL.revokeObjectURL(url);
+        resolve(ok);
+      };
+
+      audio.onended = () => finish(true);
+      audio.onerror = () => finish(false);
+      audio.src = url;
+      audio.play().catch(() => finish(false));
+    });
+  }, []);
+
   const speak = useCallback(
-    (text: string, force = false) => {
+    async (text: string, force = false) => {
       if (!force && !voiceOutputEnabled) return;
-      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-      try {
-        window.speechSynthesis.cancel();
-        const utterance = new SpeechSynthesisUtterance(text);
-        utterance.lang = 'en-IN';
-        utterance.rate = 0.96;
-        utterance.onstart = () => setIsSpeaking(true);
-        utterance.onend = () => setIsSpeaking(false);
-        utterance.onerror = () => setIsSpeaking(false);
-        setIsSpeaking(true);
-        window.speechSynthesis.speak(utterance);
-      } catch {
+      stopSpeaking();
+
+      const chunks = splitIntoSpeechChunks(text);
+      if (chunks.length === 0) return;
+
+      const runId = ++speechRunIdRef.current;
+      const controller = new AbortController();
+      speechAbortRef.current = controller;
+      setIsSpeaking(true);
+
+      let nextPromise: Promise<Blob | null> | null = fetchTtsBlob(chunks[0], controller.signal);
+
+      for (let i = 0; i < chunks.length; i++) {
+        if (speechRunIdRef.current !== runId) return;
+
+        const blob = await nextPromise;
+        if (speechRunIdRef.current !== runId) return;
+
+        // Prefetch only 1 chunk ahead while current chunk plays
+        nextPromise =
+          i + 1 < chunks.length ? fetchTtsBlob(chunks[i + 1], controller.signal) : null;
+
+        if (!blob) {
+          controller.abort();
+          speakBrowserFallback(chunks.slice(i).join(' '));
+          return;
+        }
+
+        const played = await playAudioBlob(blob, runId);
+        if (!played) {
+          if (speechRunIdRef.current === runId) {
+            controller.abort();
+            speakBrowserFallback(chunks.slice(i).join(' '));
+          }
+          return;
+        }
+      }
+
+      if (speechRunIdRef.current === runId) {
         setIsSpeaking(false);
       }
     },
-    [voiceOutputEnabled]
+    [fetchTtsBlob, playAudioBlob, speakBrowserFallback, stopSpeaking, voiceOutputEnabled]
   );
 
   const sendToChatbot = useCallback(
@@ -303,10 +400,10 @@ export default function App() {
       return;
     }
 
-    if (!groqConfigured) {
+    if (!voiceInputConfigured) {
       setMicState('error');
       setMicError(
-        'GROQ_API_KEY is not set. Add it to .env for voice transcription, or type your message below.'
+        'SARVAM_API_KEY / GROQ_API_KEY is not set. Add a key to .env for voice transcription, or type your message below.'
       );
       return;
     }
@@ -612,9 +709,9 @@ export default function App() {
             </form>
           </div>
 
-          {!groqConfigured && !micError && (
+          {!voiceInputConfigured && !micError && (
             <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-700">
-              GROQ_API_KEY is not set — voice transcription is disabled, while text chat and crowd summaries work normally.
+              No speech API key is set — voice transcription is disabled, while text chat and crowd summaries work normally.
             </div>
           )}
 

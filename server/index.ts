@@ -19,6 +19,11 @@ import {
   buildLocationSummary,
 } from './intelligence.js';
 import { interpretVoiceTurn } from './nlu.js';
+import {
+  getSarvamApiKey,
+  synthesizeSpeechWithSarvam,
+  transcribeAudioWithSarvam,
+} from './sarvam.js';
 
 loadEnvFile();
 seedDatabaseIfEmpty();
@@ -30,9 +35,13 @@ app.use(express.json({ limit: '10mb' }));
 const PORT = Number(process.env.PORT ?? 3000);
 
 app.get('/api/health', (_req, res) => {
+  const groqConfigured = Boolean(getGroqApiKey());
+  const sarvamConfigured = Boolean(getSarvamApiKey());
   res.json({
     ok: true,
-    groqConfigured: Boolean(getGroqApiKey()),
+    groqConfigured,
+    sarvamConfigured,
+    voiceInputConfigured: sarvamConfigured || groqConfigured,
     timestamp: new Date().toISOString(),
   });
 });
@@ -95,30 +104,60 @@ app.post(
   '/api/voice/transcribe',
   express.raw({ type: ['audio/*', 'application/octet-stream'], limit: '10mb' }),
   async (req, res) => {
-    try {
-      const buf = req.body as Buffer;
-      if (!Buffer.isBuffer(buf) || buf.length < 100) {
-        res.status(400).json({ error: 'Empty audio recording.' });
+    const buf = req.body as Buffer;
+    if (!Buffer.isBuffer(buf) || buf.length < 100) {
+      res.status(400).json({ error: 'Empty audio recording.' });
+      return;
+    }
+
+    const mimeType =
+      (typeof req.headers['x-audio-mime'] === 'string' && req.headers['x-audio-mime']) ||
+      (typeof req.headers['content-type'] === 'string' && req.headers['content-type']) ||
+      'audio/wav';
+
+    // Try Sarvam AI first for Indian English; fall back to Groq Whisper if missing or failed
+    if (getSarvamApiKey()) {
+      try {
+        const sarvamRes = await transcribeAudioWithSarvam({
+          audioBuffer: buf,
+          mimeType,
+        });
+        res.json({ ...sarvamRes, provider: 'sarvam' });
         return;
+      } catch (err) {
+        console.warn('Sarvam STT failed, falling back to Groq Whisper:', err);
       }
+    }
 
-      const mimeType =
-        (typeof req.headers['x-audio-mime'] === 'string' && req.headers['x-audio-mime']) ||
-        (typeof req.headers['content-type'] === 'string' && req.headers['content-type']) ||
-        'audio/webm';
-
-      const result = await transcribeAudioWithGroq({
+    try {
+      const groqRes = await transcribeAudioWithGroq({
         audioBuffer: buf,
         mimeType,
       });
-
-      res.json(result);
+      res.json({ ...groqRes, provider: 'groq' });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Transcription failed';
       res.status(502).json({ error: message });
     }
   }
 );
+
+app.post('/api/voice/speak', async (req, res) => {
+  const { text } = req.body as { text?: string };
+  if (!text || typeof text !== 'string' || !text.trim()) {
+    res.status(400).json({ error: 'text is required.' });
+    return;
+  }
+
+  const audio = await synthesizeSpeechWithSarvam(text.trim());
+  if (!audio) {
+    res.status(502).json({ error: 'Sarvam TTS unavailable' });
+    return;
+  }
+
+  res.setHeader('Content-Type', audio.contentType);
+  res.send(audio.audioBuffer);
+});
 
 app.post('/api/voice/interpret', async (req, res) => {
   const payload = req.body as VoiceInterpretRequest;
