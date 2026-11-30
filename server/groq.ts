@@ -48,7 +48,7 @@ export function loadEnvFile(): void {
 export function getGroqApiKey(): string | undefined {
   loadEnvFile();
   const key = process.env.GROQ_API_KEY?.trim();
-  return key && key.length > 10 ? key : undefined;
+  return key && key.startsWith('gsk_') && key.length > 20 ? key : undefined;
 }
 
 function extensionFromMime(mimeType: string): string {

@@ -46,6 +46,7 @@ export default function App() {
 
   const [micState, setMicState] = useState<'idle' | 'listening' | 'processing' | 'error'>('idle');
   const [micError, setMicError] = useState<string | null>(null);
+  const [groqConfigured, setGroqConfigured] = useState<boolean>(true);
   const [voiceOutputEnabled, setVoiceOutputEnabled] = useState(true);
   const [isSpeaking, setIsSpeaking] = useState(false);
 
@@ -79,6 +80,14 @@ export default function App() {
 
   useEffect(() => {
     void fetchLocations();
+    fetch('/api/health')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { groqConfigured?: boolean } | null) => {
+        if (data && typeof data.groqConfigured === 'boolean') {
+          setGroqConfigured(data.groqConfigured);
+        }
+      })
+      .catch(() => {});
   }, [fetchLocations]);
 
   const stopSpeaking = useCallback(() => {
@@ -291,6 +300,14 @@ export default function App() {
   const toggleMic = async () => {
     if (micState === 'listening') {
       void finishRecordingAndTranscribe();
+      return;
+    }
+
+    if (!groqConfigured) {
+      setMicState('error');
+      setMicError(
+        'GROQ_API_KEY is not set. Add it to .env for voice transcription, or type your message below.'
+      );
       return;
     }
 
@@ -594,6 +611,12 @@ export default function App() {
               </button>
             </form>
           </div>
+
+          {!groqConfigured && !micError && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-700">
+              GROQ_API_KEY is not set — voice transcription is disabled, while text chat and crowd summaries work normally.
+            </div>
+          )}
 
           {micError && (
             <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900">
